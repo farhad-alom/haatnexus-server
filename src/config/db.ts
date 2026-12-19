@@ -1,18 +1,22 @@
-import { MongoClient } from 'mongodb';
-import 'dotenv/config'
+﻿import "dotenv/config";
+import { MongoClient } from "mongodb";
 
+// MongoDB URI env theke neya hocche
+const mongoUri = process.env.MONGODB_URI;
 
-const client = new MongoClient(`mongodb://${process.env.DB_USER}:${process.env.DB_PASS}@ac-xxfkydq-shard-00-00.clj6bhi.mongodb.net:27017,ac-xxfkydq-shard-00-01.clj6bhi.mongodb.net:27017,ac-xxfkydq-shard-00-02.clj6bhi.mongodb.net:27017/?ssl=true&replicaSet=atlas-52hk5c-shard-0&authSource=admin`);
-
-
-export async function connectToMongoDB() {
-    try {
-        await client.connect();
-        console.log("You successfully connected to MongoDB!");
-        return client;
-    } catch (err) {
-        console.dir(err);
-    }
+if (!mongoUri) {
+  throw new Error("MONGODB_URI is missing in .env");
 }
 
+// MongoDB client toiri
+const client = new MongoClient(mongoUri);
+
+// Database connect korar function
+export async function connectToMongoDB() {
+  await client.connect();
+  console.log("Connected to MongoDB");
+  return client;
+}
+
+// HaatNexus database export
 export const db = client.db("HaatNexus");
