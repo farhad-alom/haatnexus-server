@@ -1,5 +1,8 @@
 ﻿import cors from "cors";
 import express, { type Express, type Request, type Response } from "express";
+import { errorHandler } from "./middlewares/errorHandler.js";
+import { notFound } from "./middlewares/notFound.js";
+import routes from "./routes.js";
 
 // Express app toiri
 const app: Express = express();
@@ -23,12 +26,13 @@ app.get("/", (req: Request, res: Response) => {
   res.send("Hello HaatNexus Server !");
 });
 
-// Health check route
-app.get("/api/health", (req: Request, res: Response) => {
-  res.status(200).json({
-    success: true,
-    message: "HaatNexus server is running",
-  });
-});
+// API routes mount
+app.use("/api", routes);
+
+// 404 handler
+app.use(notFound);
+
+// Global error handler
+app.use(errorHandler);
 
 export default app;

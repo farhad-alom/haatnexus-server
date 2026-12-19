@@ -1,6 +1,7 @@
 ﻿import "dotenv/config";
 import app from "./app.js";
-import { connectToMongoDB } from "./config/db.js";
+import { createIndexes } from "./config/collections.js";
+import { connectToMongoDB, db } from "./config/db.js";
 
 // Server port env theke neya hocche
 const port = Number(process.env.PORT) || 5000;
@@ -10,6 +11,9 @@ async function startServer() {
   try {
     // Age database connect
     await connectToMongoDB();
+
+    // DB connect er por index create
+    await createIndexes(db);
 
     // Tarpor server listen
     app.listen(port, () => {
