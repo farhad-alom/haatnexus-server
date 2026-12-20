@@ -24,11 +24,42 @@ export type CheckoutPreparationResult =
         | "already-paid";
     };
 
+export type CheckoutQuoteResult =
+  | { kind: "ready"; amountBdt: number }
+  | { kind: "not-found" }
+  | { kind: "unavailable" }
+  | { kind: "forbidden" };
+
 // একই order-এর pending payment খুঁজে পাওয়া হয়।
 export async function getPendingPayment(
   orderId: ObjectId,
 ): Promise<PaymentDocument | null> {
   return paymentsCollection.findOne({ orderId, status: "pending" });
+}
+
+// buyer-এর জন্য active listing-এর মূল্য database থেকে নেওয়া হয়।
+export async function getCheckoutQuoteSource(
+  listingIdText: string,
+  buyerIdText: string,
+): Promise<CheckoutQuoteResult> {
+  if (!ObjectId.isValid(listingIdText) || !ObjectId.isValid(buyerIdText)) {
+    return { kind: "not-found" };
+  }
+
+  const listing = await orderListingsCollection.findOne({
+    _id: new ObjectId(listingIdText),
+  });
+  if (!listing) {
+    return { kind: "not-found" };
+  }
+  if (listing.status !== "active" || listing.isDeleted === true) {
+    return { kind: "unavailable" };
+  }
+  if (listing.sellerId.equals(new ObjectId(buyerIdText))) {
+    return { kind: "forbidden" };
+  }
+
+  return { kind: "ready", amountBdt: listing.price };
 }
 
 // buyer, order ও listing যাচাই করে pending payment তৈরি বা পুনরায় ব্যবহার করা হয়।

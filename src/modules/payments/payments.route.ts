@@ -3,6 +3,7 @@ import { verifyToken } from "../../middlewares/auth.js";
 import { onlyAdmin, onlySeller } from "../../middlewares/roles.js";
 import {
   handleCreateCheckout,
+  handleGetCheckoutQuote,
   handleGetAllPayments,
   handleGetMyPayments,
   handleGetSellerPayments,
@@ -17,6 +18,7 @@ const router = Router();
 router.get("/callback", handlePaymentCallback);
 
 // buyer নিজের order-এর checkout ও payments ব্যবহার করে।
+router.get("/quote", verifyToken, handleGetCheckoutQuote);
 router.post("/checkout", verifyToken, handleCreateCheckout);
 router.get("/mine", verifyToken, handleGetMyPayments);
 

@@ -7,6 +7,7 @@ import type { PaymentDocument, PaymentGatewayResponse } from "./payments.model.j
 import {
   findPaymentForSession,
   confirmOrderForPayment,
+  getCheckoutQuoteSource,
   getAllPayments,
   getPaymentByOrder,
   getPaymentsByBuyer,
@@ -51,7 +52,7 @@ function redirectToCheckoutResult(
     "",
   );
   const redirectUrl = new URL(
-    result === "success" ? "/checkout/success" : "/checkout/cancel",
+    result === "success" ? "/payment/success" : "/payment/cancel",
     clientUrl,
   );
   if (orderId) {
@@ -61,6 +62,42 @@ function redirectToCheckoutResult(
     redirectUrl.searchParams.set("reason", reason);
   }
   return res.redirect(303, redirectUrl.toString());
+}
+
+// listing price দিয়ে Stripe-এর authoritative USD quote ফেরত দেওয়া হয়।
+export async function handleGetCheckoutQuote(req: Request, res: Response) {
+  const listingId = req.query.listingId;
+  if (typeof listingId !== "string" || !ObjectId.isValid(listingId)) {
+    return sendResponse(res, 400, false, "A valid listingId is required");
+  }
+
+  try {
+    const source = await getCheckoutQuoteSource(listingId, req.user!.id);
+    if (source.kind === "not-found") {
+      return sendResponse(res, 404, false, "Listing not found");
+    }
+    if (source.kind === "unavailable") {
+      return sendResponse(res, 409, false, "Listing is no longer available");
+    }
+    if (source.kind === "forbidden") {
+      return sendResponse(res, 403, false, "You cannot buy your own listing");
+    }
+
+    try {
+      const charge = getStripeChargeAmount(source.amountBdt);
+      return sendResponse(res, 200, true, "USD payment quote retrieved", {
+        currency: charge.currency,
+        amountMinor: charge.amountMinor,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Invalid payment configuration";
+      return sendResponse(res, 500, false, message);
+    }
+  } catch (error) {
+    console.error("Get checkout quote failed:", error);
+    return sendResponse(res, 500, false, "Failed to get checkout quote");
+  }
 }
 
 // checkout preparation-এর error-গুলো API status-এ রূপান্তর করা হয়।
@@ -167,6 +204,8 @@ export async function handleCreateCheckout(req: Request, res: Response) {
           url: currentSession.url,
           orderId: order._id,
           transactionId: payment.transactionId,
+          currency: payment.currency,
+          amountMinor: payment.chargeAmountMinor,
         });
       }
 
@@ -218,6 +257,8 @@ export async function handleCreateCheckout(req: Request, res: Response) {
       url: session.url,
       orderId: order._id,
       transactionId: payment.transactionId,
+      currency: payment.currency,
+      amountMinor: payment.chargeAmountMinor,
     });
   } catch {
     console.error("Create payment checkout failed");
