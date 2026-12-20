@@ -23,6 +23,46 @@ export interface ListingDocument {
   updatedAt: Date;
 }
 
+// public ও admin response-এর seller এবং category তথ্য রাখা হয়।
+export interface ListingWithDetails extends ListingDocument {
+  seller: {
+    _id: ObjectId;
+    name: string;
+    businessName?: string;
+    image?: string;
+    location?: string;
+  } | null;
+  category: {
+    _id: ObjectId;
+    name: string;
+  } | null;
+}
+
+// listing query-র sort এবং pagination তথ্য রাখা হয়।
+export type ListingSort =
+  | "newest"
+  | "oldest"
+  | "price_asc"
+  | "price_desc"
+  | "popular";
+
+export interface ListingPage {
+  items: ListingWithDetails[];
+  total: number;
+  page: number;
+  totalPages: number;
+}
+
+export interface PublicListingFilters {
+  search?: string;
+  categoryId?: ObjectId;
+  minPrice?: number;
+  maxPrice?: number;
+  condition?: ListingCondition;
+  location?: string;
+  featured?: boolean;
+}
+
 // নতুন লিস্টিং তৈরির অনুমোদিত ইনপুট রাখা হয়।
 export interface CreateListingInput {
   title: string;
@@ -50,10 +90,21 @@ export interface UpdateListingInput {
 interface CategoryReference {
   _id: ObjectId;
   isActive: boolean;
+  name: string;
 }
 
-// listings, categories ও orders কালেকশনের রেফারেন্স রাখা হয়।
+// seller-এর public profile fields lookup-এর জন্য রাখা হয়।
+interface SellerReference {
+  _id: ObjectId;
+  name: string;
+  businessName?: string;
+  profileImage?: string;
+  address?: string;
+}
+
+// listings, categories, users ও orders কালেকশনের রেফারেন্স রাখা হয়।
 export const listingsCollection = db.collection<ListingDocument>("listings");
 export const categoriesCollection =
   db.collection<CategoryReference>("categories");
+export const usersCollection = db.collection<SellerReference>("users");
 export const ordersCollection = db.collection("orders");

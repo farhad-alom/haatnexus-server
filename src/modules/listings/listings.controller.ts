@@ -3,13 +3,21 @@ import { ObjectId } from "mongodb";
 import { sendResponse } from "../../utils/sendResponse.js";
 import type {
   ListingCondition,
+  ListingSort,
+  ListingStatus,
   UpdateListingInput,
 } from "./listings.model.js";
 import {
   createListing,
+  getAdminListings,
+  getListingDetails,
+  getPublicListings,
   getListingsBySeller,
   isActiveCategory,
+  removeListingByAdmin,
   softDeleteListing,
+  toggleListingFeatured,
+  updateListingReviewStatus,
   updateListingBySeller,
 } from "./listings.service.js";
 
@@ -28,6 +36,26 @@ const LISTING_FIELDS = [
   "condition",
   "location",
 ];
+const PUBLIC_SORTS: ListingSort[] = [
+  "newest",
+  "price_asc",
+  "price_desc",
+  "popular",
+];
+const ADMIN_SORTS: ListingSort[] = [
+  "newest",
+  "oldest",
+  "price_asc",
+  "price_desc",
+  "popular",
+];
+const LISTING_STATUSES: ListingStatus[] = [
+  "pending",
+  "approved",
+  "rejected",
+  "sold",
+  "active",
+];
 
 // request body object কি না যাচাই করা হয়।
 function getBody(body: unknown): Record<string, unknown> | null {
@@ -35,6 +63,42 @@ function getBody(body: unknown): Record<string, unknown> | null {
     return null;
   }
   return body as Record<string, unknown>;
+}
+
+// query parameter একক string কি না যাচাই করা হয়।
+function getQueryString(value: unknown): string | undefined | null {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "string") {
+    return null;
+  }
+  return value.trim();
+}
+
+// page ও limit-এর পূর্ণসংখ্যা মান হাতে যাচাই করা হয়।
+function getPagination(
+  req: Request,
+  defaultLimit: number,
+): { page: number; limit: number } | null {
+  const pageText = getQueryString(req.query.page);
+  const limitText = getQueryString(req.query.limit);
+  if (pageText === null || limitText === null) {
+    return null;
+  }
+
+  const page = pageText === undefined ? 1 : Number(pageText);
+  const limit = limitText === undefined ? defaultLimit : Number(limitText);
+  if (
+    !Number.isSafeInteger(page) ||
+    page < 1 ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > 100
+  ) {
+    return null;
+  }
+  return { page, limit };
 }
 
 // সব image value বৈধ HTTP বা HTTPS URL কি না যাচাই করা হয়।
@@ -59,6 +123,175 @@ function getValidImages(value: unknown): string[] | null {
     }
   }
   return images;
+}
+
+// URL query অনুযায়ী public active listing search করা হয়।
+export async function handleGetPublicListings(req: Request, res: Response) {
+  try {
+    const search = getQueryString(req.query.search);
+    const category = getQueryString(req.query.category);
+    const minPriceText = getQueryString(req.query.minPrice);
+    const maxPriceText = getQueryString(req.query.maxPrice);
+    const condition = getQueryString(req.query.condition);
+    const location = getQueryString(req.query.location);
+    const sortText = getQueryString(req.query.sort);
+    const featuredText = getQueryString(req.query.featured);
+    if (
+      search === null ||
+      category === null ||
+      minPriceText === null ||
+      maxPriceText === null ||
+      condition === null ||
+      location === null ||
+      sortText === null ||
+      featuredText === null
+    ) {
+      return sendResponse(res, 400, false, "Invalid listing query parameters");
+    }
+
+    const featured =
+      featuredText === undefined ? false : featuredText === "true";
+    if (
+      (featuredText !== undefined &&
+        featuredText !== "true" &&
+        featuredText !== "false") ||
+      (search !== undefined && search.length > 100) ||
+      (location !== undefined && (!location || location.length > 100))
+    ) {
+      return sendResponse(res, 400, false, "Invalid listing query parameters");
+    }
+
+    const pagination = getPagination(req, featured ? 8 : 20);
+    if (!pagination) {
+      return sendResponse(res, 400, false, "Page must be positive and limit must be between 1 and 100");
+    }
+
+    const sort = sortText === undefined ? "newest" : sortText;
+    if (!PUBLIC_SORTS.includes(sort as ListingSort)) {
+      return sendResponse(res, 400, false, "Select a valid listing sort");
+    }
+
+    let categoryId;
+    if (category !== undefined) {
+      if (!ObjectId.isValid(category)) {
+        return sendResponse(res, 400, false, "Select a valid category");
+      }
+      categoryId = new ObjectId(category);
+    }
+
+    let minPrice: number | undefined;
+    let maxPrice: number | undefined;
+    if (minPriceText !== undefined) {
+      if (!minPriceText) {
+        return sendResponse(res, 400, false, "Minimum price must be zero or greater");
+      }
+      minPrice = Number(minPriceText);
+      if (!Number.isFinite(minPrice) || minPrice < 0) {
+        return sendResponse(res, 400, false, "Minimum price must be zero or greater");
+      }
+    }
+    if (maxPriceText !== undefined) {
+      if (!maxPriceText) {
+        return sendResponse(res, 400, false, "Maximum price must be zero or greater");
+      }
+      maxPrice = Number(maxPriceText);
+      if (!Number.isFinite(maxPrice) || maxPrice < 0) {
+        return sendResponse(res, 400, false, "Maximum price must be zero or greater");
+      }
+    }
+    if (minPrice !== undefined && maxPrice !== undefined && minPrice > maxPrice) {
+      return sendResponse(res, 400, false, "Minimum price cannot exceed maximum price");
+    }
+    if (
+      condition !== undefined &&
+      !VALID_CONDITIONS.includes(condition as ListingCondition)
+    ) {
+      return sendResponse(res, 400, false, "Select a valid listing condition");
+    }
+
+    const filters = {
+      search: search || undefined,
+      categoryId,
+      minPrice,
+      maxPrice,
+      condition: condition as ListingCondition | undefined,
+      location: location || undefined,
+      featured,
+    };
+    const data = await getPublicListings(
+      filters,
+      sort as ListingSort,
+      pagination.page,
+      pagination.limit,
+    );
+    return sendResponse(res, 200, true, "Listings fetched successfully", data);
+  } catch {
+    return sendResponse(res, 500, false, "Failed to fetch listings");
+  }
+}
+
+// active listing এবং নিজের বা admin-এর pending listing details দেখানো হয়।
+export async function handleGetListingDetails(req: Request, res: Response) {
+  try {
+    const id = typeof req.params.id === "string" ? req.params.id : "";
+    if (!ObjectId.isValid(id)) {
+      return sendResponse(res, 400, false, "Invalid listing id");
+    }
+
+    const listing = await getListingDetails(
+      id,
+      req.user?.id,
+      req.user?.role,
+    );
+    if (!listing) {
+      return sendResponse(res, 404, false, "Listing not found");
+    }
+    return sendResponse(res, 200, true, "Listing fetched successfully", listing);
+  } catch {
+    return sendResponse(res, 500, false, "Failed to fetch listing");
+  }
+}
+
+// admin-এর listing search, status filter ও pagination চালানো হয়।
+export async function handleGetAdminListings(req: Request, res: Response) {
+  try {
+    const search = getQueryString(req.query.search);
+    const status = getQueryString(req.query.status);
+    const sortText = getQueryString(req.query.sort);
+    if (search === null || status === null || sortText === null) {
+      return sendResponse(res, 400, false, "Invalid admin listing query parameters");
+    }
+    if (search !== undefined && search.length > 100) {
+      return sendResponse(res, 400, false, "Search must be 100 characters or fewer");
+    }
+
+    const pagination = getPagination(req, 20);
+    if (!pagination) {
+      return sendResponse(res, 400, false, "Page must be positive and limit must be between 1 and 100");
+    }
+
+    const sort = sortText === undefined ? "newest" : sortText;
+    if (!ADMIN_SORTS.includes(sort as ListingSort)) {
+      return sendResponse(res, 400, false, "Select a valid listing sort");
+    }
+    if (
+      status !== undefined &&
+      !LISTING_STATUSES.includes(status as ListingStatus)
+    ) {
+      return sendResponse(res, 400, false, "Select a valid listing status");
+    }
+
+    const data = await getAdminListings(
+      search || undefined,
+      status as ListingStatus | undefined,
+      sort as ListingSort,
+      pagination.page,
+      pagination.limit,
+    );
+    return sendResponse(res, 200, true, "Admin listings fetched successfully", data);
+  } catch {
+    return sendResponse(res, 500, false, "Failed to fetch admin listings");
+  }
 }
 
 // seller-এর নতুন listing তৈরি করে server-controlled state সেট করা হয়।
@@ -308,5 +541,77 @@ export async function handleDeleteListing(req: Request, res: Response) {
     return sendResponse(res, 200, true, "Listing deleted successfully");
   } catch {
     return sendResponse(res, 500, false, "Failed to delete listing");
+  }
+}
+
+// pending listing-এর review status admin পরিবর্তন করে।
+async function handleReviewListing(
+  req: Request,
+  res: Response,
+  status: "active" | "rejected",
+) {
+  try {
+    const id = typeof req.params.id === "string" ? req.params.id : "";
+    if (!ObjectId.isValid(id)) {
+      return sendResponse(res, 400, false, "Invalid listing id");
+    }
+
+    const listing = await updateListingReviewStatus(id, status);
+    if (!listing) {
+      return sendResponse(res, 404, false, "Pending listing not found");
+    }
+
+    // notify user here (Phase 24)
+    const message =
+      status === "active" ? "Listing approved successfully" : "Listing rejected successfully";
+    return sendResponse(res, 200, true, message, listing);
+  } catch {
+    return sendResponse(res, 500, false, "Failed to review listing");
+  }
+}
+
+// admin-এর approval action চালানো হয়।
+export async function handleApproveListing(req: Request, res: Response) {
+  return handleReviewListing(req, res, "active");
+}
+
+// admin-এর rejection action চালানো হয়।
+export async function handleRejectListing(req: Request, res: Response) {
+  return handleReviewListing(req, res, "rejected");
+}
+
+// admin featured listing চালু বা বন্ধ করে।
+export async function handleToggleFeaturedListing(req: Request, res: Response) {
+  try {
+    const id = typeof req.params.id === "string" ? req.params.id : "";
+    if (!ObjectId.isValid(id)) {
+      return sendResponse(res, 400, false, "Invalid listing id");
+    }
+
+    const listing = await toggleListingFeatured(id);
+    if (!listing) {
+      return sendResponse(res, 404, false, "Listing not found");
+    }
+    return sendResponse(res, 200, true, "Listing featured status updated", listing);
+  } catch {
+    return sendResponse(res, 500, false, "Failed to update featured status");
+  }
+}
+
+// admin অনুপযুক্ত listing soft delete করে order history সংরক্ষণ করে।
+export async function handleAdminDeleteListing(req: Request, res: Response) {
+  try {
+    const id = typeof req.params.id === "string" ? req.params.id : "";
+    if (!ObjectId.isValid(id)) {
+      return sendResponse(res, 400, false, "Invalid listing id");
+    }
+
+    const deleted = await removeListingByAdmin(id);
+    if (!deleted) {
+      return sendResponse(res, 404, false, "Listing not found");
+    }
+    return sendResponse(res, 200, true, "Listing removed successfully");
+  } catch {
+    return sendResponse(res, 500, false, "Failed to remove listing");
   }
 }

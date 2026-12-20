@@ -78,3 +78,16 @@ export async function verifyToken(req: Request, res: Response, next: NextFunctio
     return sendResponse(res, 401, false, "Unauthorized: Invalid or expired token");
   }
 }
+
+// token থাকলে যাচাই করে, না থাকলে public route চালাতে দেওয়া হয়।
+export function optionalVerifyToken(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  if (!req.headers.authorization) {
+    return next();
+  }
+
+  return verifyToken(req, res, next);
+}
