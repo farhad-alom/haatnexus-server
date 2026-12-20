@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
+import { createNotification } from "../notifications/notifications.service.js";
 import { sendResponse } from "../../utils/sendResponse.js";
 import type { ShippingAddress } from "./orders.model.js";
 import {
@@ -170,7 +171,15 @@ export async function handleShipOrder(req: Request, res: Response) {
   }
 
   try {
-    return sendOrderActionResult(res, await shipOrder(id, req.user!.id));
+    const result = await shipOrder(id, req.user!.id);
+    if (result.kind === "updated") {
+      await createNotification(
+        result.order.buyerId,
+        `Your order "${result.order.listingSnapshot.title}" has been shipped`,
+        `/dashboard/user/orders/${result.order._id.toString()}`,
+      );
+    }
+    return sendOrderActionResult(res, result);
   } catch (error) {
     console.error("Ship order failed:", error);
     return sendResponse(res, 500, false, "Failed to ship order");
@@ -191,6 +200,13 @@ export async function handleDeliverOrder(req: Request, res: Response) {
       req.user!.role,
       req.user!.sellerStatus,
     );
+    if (result.kind === "updated") {
+      await createNotification(
+        result.order.sellerId,
+        `Order "${result.order.listingSnapshot.title}" was delivered`,
+        `/dashboard/seller/sales`,
+      );
+    }
     return sendOrderActionResult(res, result);
   } catch (error) {
     console.error("Deliver order failed:", error);

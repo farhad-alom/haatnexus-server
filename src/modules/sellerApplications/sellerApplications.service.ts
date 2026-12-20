@@ -1,4 +1,5 @@
 import { ObjectId } from "mongodb";
+import { createNotification } from "../notifications/notifications.service.js";
 import {
   sellerApplicationsCollection,
   usersCollection,
@@ -155,7 +156,11 @@ export async function approveSellerApplication(
     }
   );
 
-  // notify user here
+  await createNotification(
+    application.userId,
+    "Your seller application was approved",
+    "/dashboard/seller",
+  );
 
   return updatedApp;
 }
@@ -194,7 +199,11 @@ export async function rejectSellerApplication(
     }
   );
 
-  // notify user here
+  await createNotification(
+    application.userId,
+    "Your seller application was rejected",
+    "/dashboard/user/become-seller",
+  );
 
   return updatedApp;
 }

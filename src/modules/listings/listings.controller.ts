@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
+import { createNotification } from "../notifications/notifications.service.js";
 import { sendResponse } from "../../utils/sendResponse.js";
 import type {
   ListingCondition,
@@ -561,7 +562,14 @@ async function handleReviewListing(
       return sendResponse(res, 404, false, "Pending listing not found");
     }
 
-    // notify user here (Phase 24)
+    // লিস্টিং review-এর ফল seller-কে জানানোর notification তৈরি করা হয়।
+    await createNotification(
+      listing.sellerId,
+      status === "active"
+        ? `Your listing "${listing.title}" was approved`
+        : `Your listing "${listing.title}" was rejected`,
+      `/listings/${listing._id.toString()}`,
+    );
     const message =
       status === "active" ? "Listing approved successfully" : "Listing rejected successfully";
     return sendResponse(res, 200, true, message, listing);

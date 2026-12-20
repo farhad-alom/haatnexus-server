@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import type Stripe from "stripe";
+import { createNotification } from "../notifications/notifications.service.js";
 import { getOrderById } from "../orders/orders.service.js";
 import { sendResponse } from "../../utils/sendResponse.js";
 import type { PaymentDocument, PaymentGatewayResponse } from "./payments.model.js";
@@ -452,7 +453,16 @@ export async function handlePaymentCallback(req: Request, res: Response) {
 
     const newlyFulfilled = await markPaymentFulfilled(payment._id);
     if (newlyFulfilled) {
-      // notify user here
+      await createNotification(
+        paidOrder.buyerId,
+        `Payment successful for "${paidOrder.listingSnapshot.title}"`,
+        `/dashboard/user/orders/${paidOrder._id.toString()}`,
+      );
+      await createNotification(
+        paidOrder.sellerId,
+        `New order placed for "${paidOrder.listingSnapshot.title}"`,
+        `/dashboard/seller/sales`,
+      );
     }
     return redirectToCheckoutResult(
       res,
@@ -537,7 +547,11 @@ export async function handleRefundPayment(req: Request, res: Response) {
     );
 
     if (newlyRefunded) {
-      // notify user here
+      await createNotification(
+        order.buyerId,
+        `Payment refunded for "${order.listingSnapshot.title}"`,
+        `/dashboard/user/orders/${order._id.toString()}`,
+      );
     }
     return sendResponse(res, 200, true, "Payment refunded", {
       orderId: payment.orderId,

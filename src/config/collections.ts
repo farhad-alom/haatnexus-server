@@ -47,4 +47,6 @@ export async function createIndexes(db: Db): Promise<void> {
   await db.collection("reviews").createIndex({ reviewerId: 1 });
   await db.collection("reviews").createIndex({ sellerId: 1 });
   await db.collection("reviews").createIndex({ createdAt: -1 });
+  await db.collection("notifications").createIndex({ userId: 1, createdAt: -1 });
+  await db.collection("notifications").createIndex({ userId: 1, isRead: 1 });
 }
