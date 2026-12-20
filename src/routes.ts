@@ -1,6 +1,7 @@
 ﻿import { Router, type Request, type Response } from "express";
 import categoriesRouter from "./modules/categories/categories.route.js";
 import listingsRouter from "./modules/listings/listings.route.js";
+import ordersRouter from "./modules/orders/orders.route.js";
 import sellerApplicationsRouter from "./modules/sellerApplications/sellerApplications.route.js";
 import uploadRouter from "./modules/upload/upload.route.js";
 import usersRouter from "./modules/users/users.route.js";
@@ -14,11 +15,12 @@ router.get("/health", (req: Request, res: Response) => {
   return sendResponse(res, 200, true, "HaatNexus server is running");
 });
 
-// আপলোড, ইউজার, ক্যাটাগরি, listing ও সেলার আবেদন রাউট
+// আপলোড, ইউজার, ক্যাটাগরি, listing, order ও সেলার আবেদন রাউট
 router.use("/upload", uploadRouter);
 router.use("/users", usersRouter);
 router.use("/categories", categoriesRouter);
 router.use("/listings", listingsRouter);
+router.use("/orders", ordersRouter);
 router.use("/seller-applications", sellerApplicationsRouter);
 
 export default router;
