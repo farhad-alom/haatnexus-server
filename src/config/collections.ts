@@ -40,4 +40,11 @@ export async function createIndexes(db: Db): Promise<void> {
     { "gatewayResponse.stripeSessionId": 1 },
     { unique: true, sparse: true },
   );
+  await db.collection("reviews").createIndex(
+    { orderId: 1 },
+    { unique: true },
+  );
+  await db.collection("reviews").createIndex({ reviewerId: 1 });
+  await db.collection("reviews").createIndex({ sellerId: 1 });
+  await db.collection("reviews").createIndex({ createdAt: -1 });
 }

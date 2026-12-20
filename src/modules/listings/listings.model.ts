@@ -32,11 +32,15 @@ export interface ListingWithDetails extends ListingDocument {
     businessName?: string;
     image?: string;
     location?: string;
+    averageRating: number;
+    reviewCount: number;
   } | null;
   category: {
     _id: ObjectId;
     name: string;
   } | null;
+  averageRating: number;
+  reviewCount: number;
 }
 
 // listing query-র sort এবং pagination তথ্য রাখা হয়।

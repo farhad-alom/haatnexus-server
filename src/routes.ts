@@ -3,6 +3,7 @@ import categoriesRouter from "./modules/categories/categories.route.js";
 import listingsRouter from "./modules/listings/listings.route.js";
 import ordersRouter from "./modules/orders/orders.route.js";
 import paymentsRouter from "./modules/payments/payments.route.js";
+import reviewsRouter from "./modules/reviews/reviews.route.js";
 import sellerApplicationsRouter from "./modules/sellerApplications/sellerApplications.route.js";
 import uploadRouter from "./modules/upload/upload.route.js";
 import usersRouter from "./modules/users/users.route.js";
@@ -23,6 +24,7 @@ router.use("/categories", categoriesRouter);
 router.use("/listings", listingsRouter);
 router.use("/orders", ordersRouter);
 router.use("/payments", paymentsRouter);
+router.use("/reviews", reviewsRouter);
 router.use("/seller-applications", sellerApplicationsRouter);
 
 export default router;

@@ -192,7 +192,37 @@ function listingDetailsStages(): Document[] {
       },
     },
     {
+      $lookup: {
+        from: "reviews",
+        localField: "sellerId",
+        foreignField: "sellerId",
+        pipeline: [
+          {
+            $group: {
+              _id: null,
+              averageRating: { $avg: "$rating" },
+              reviewCount: { $sum: 1 },
+            },
+          },
+          { $project: { _id: 0, averageRating: 1, reviewCount: 1 } },
+        ],
+        as: "sellerRatingDocuments",
+      },
+    },
+    {
       $set: {
+        averageRating: {
+          $ifNull: [
+            { $arrayElemAt: ["$sellerRatingDocuments.averageRating", 0] },
+            0,
+          ],
+        },
+        reviewCount: {
+          $ifNull: [
+            { $arrayElemAt: ["$sellerRatingDocuments.reviewCount", 0] },
+            0,
+          ],
+        },
         seller: {
           $let: {
             vars: { seller: { $arrayElemAt: ["$sellerDocuments", 0] } },
@@ -206,6 +236,18 @@ function listingDetailsStages(): Document[] {
                   businessName: "$$seller.businessName",
                   image: "$$seller.profileImage",
                   location: "$$seller.address",
+                  averageRating: {
+                    $ifNull: [
+                      { $arrayElemAt: ["$sellerRatingDocuments.averageRating", 0] },
+                      0,
+                    ],
+                  },
+                  reviewCount: {
+                    $ifNull: [
+                      { $arrayElemAt: ["$sellerRatingDocuments.reviewCount", 0] },
+                      0,
+                    ],
+                  },
                 },
               ],
             },
@@ -214,7 +256,7 @@ function listingDetailsStages(): Document[] {
         category: { $arrayElemAt: ["$categoryDocuments", 0] },
       },
     },
-    { $unset: ["sellerDocuments", "categoryDocuments"] },
+    { $unset: ["sellerDocuments", "categoryDocuments", "sellerRatingDocuments"] },
   ];
 }
 
