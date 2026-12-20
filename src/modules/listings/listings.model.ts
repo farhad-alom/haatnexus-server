@@ -19,6 +19,7 @@ export interface ListingDocument {
   isFeatured: boolean;
   views: number;
   isDeleted: boolean;
+  soldOrderId?: ObjectId;
   createdAt: Date;
   updatedAt: Date;
 }

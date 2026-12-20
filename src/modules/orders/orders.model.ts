@@ -56,6 +56,7 @@ export interface OrderListingReference {
   sellerId: ObjectId;
   status: string;
   isDeleted?: boolean;
+  soldOrderId?: ObjectId;
 }
 
 // orders ও listings কালেকশনের রেফারেন্স রাখা হয়।

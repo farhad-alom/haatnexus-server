@@ -17,4 +17,27 @@ export async function createIndexes(db: Db): Promise<void> {
       partialFilterExpression: { status: "pending", paymentStatus: "unpaid" },
     },
   );
+  await db.collection("payments").createIndex(
+    { transactionId: 1 },
+    { unique: true },
+  );
+  await db.collection("payments").createIndex(
+    { orderId: 1 },
+    {
+      unique: true,
+      partialFilterExpression: { status: "pending" },
+    },
+  );
+  await db.collection("payments").createIndex(
+    { orderId: 1 },
+    {
+      unique: true,
+      partialFilterExpression: { status: "paid" },
+      name: "orderId_paid_unique",
+    },
+  );
+  await db.collection("payments").createIndex(
+    { "gatewayResponse.stripeSessionId": 1 },
+    { unique: true, sparse: true },
+  );
 }
