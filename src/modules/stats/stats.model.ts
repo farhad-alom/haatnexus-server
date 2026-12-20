@@ -23,6 +23,24 @@ export interface SellerStatsResponse {
   monthlyOrderTrend: Array<{ month: string; orders: number }>;
 }
 
+export interface AdminStatsResponse {
+  totalUsers: number;
+  totalSellers: number;
+  listingsByStatus: Record<string, number>;
+  totalOrders: number;
+  totalRevenue: number;
+  monthlyListingTrend: Array<{ month: string; listings: number }>;
+  monthlyOrderTrend: Array<{ month: string; orders: number }>;
+  monthlyRevenueTrend: Array<{ month: string; revenue: number }>;
+  popularCategories: Array<{
+    categoryId: ObjectId;
+    categoryName: string;
+    listings: number;
+  }>;
+  pendingSellerApplications: number;
+  sellerApplicationApprovalTrend: Array<{ month: string; approvals: number }>;
+}
+
 export interface StatsOrderRecord extends Document {
   _id: ObjectId;
   buyerId: ObjectId;
@@ -38,3 +56,5 @@ export const statsOrdersCollection =
 export const statsListingsCollection = db.collection("listings");
 export const statsUsersCollection = db.collection("users");
 export const statsReviewsCollection = db.collection("reviews");
+export const statsSellerApplicationsCollection =
+  db.collection("sellerApplications");
