@@ -1,0 +1,25 @@
+import type { Request, Response } from "express";
+import { sendResponse } from "../../utils/sendResponse.js";
+import { getSellerStats, getUserStats } from "./stats.service.js";
+
+// login user-এর dashboard stats aggregation result পাঠানো হয়।
+export async function handleGetUserStats(req: Request, res: Response) {
+  try {
+    const stats = await getUserStats(req.user!.id);
+    return sendResponse(res, 200, true, "User statistics retrieved", stats);
+  } catch (error) {
+    console.error("Get user statistics failed:", error);
+    return sendResponse(res, 500, false, "Failed to retrieve user statistics");
+  }
+}
+
+// approved seller-এর dashboard stats aggregation result পাঠানো হয়।
+export async function handleGetSellerStats(req: Request, res: Response) {
+  try {
+    const stats = await getSellerStats(req.user!.id);
+    return sendResponse(res, 200, true, "Seller statistics retrieved", stats);
+  } catch (error) {
+    console.error("Get seller statistics failed:", error);
+    return sendResponse(res, 500, false, "Failed to retrieve seller statistics");
+  }
+}

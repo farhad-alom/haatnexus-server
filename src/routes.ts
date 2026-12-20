@@ -6,6 +6,7 @@ import ordersRouter from "./modules/orders/orders.route.js";
 import paymentsRouter from "./modules/payments/payments.route.js";
 import reviewsRouter from "./modules/reviews/reviews.route.js";
 import sellerApplicationsRouter from "./modules/sellerApplications/sellerApplications.route.js";
+import statsRouter from "./modules/stats/stats.route.js";
 import uploadRouter from "./modules/upload/upload.route.js";
 import usersRouter from "./modules/users/users.route.js";
 import wishlistRouter from "./modules/wishlist/wishlist.route.js";
@@ -30,5 +31,6 @@ router.use("/reviews", reviewsRouter);
 router.use("/seller-applications", sellerApplicationsRouter);
 router.use("/wishlist", wishlistRouter);
 router.use("/notifications", notificationsRouter);
+router.use("/stats", statsRouter);
 
 export default router;
