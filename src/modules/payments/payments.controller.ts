@@ -11,6 +11,7 @@ import {
   getCheckoutQuoteSource,
   getAllPayments,
   getPaymentByOrder,
+  getPaymentReceiptData,
   getPaymentsByBuyer,
   getPaymentsBySeller,
   markOrderRefunded,
@@ -24,6 +25,7 @@ import {
   reactivateListing,
   saveCheckoutSession,
 } from "./payments.service.js";
+import { createPaymentReceiptPdf } from "./payments.receipt.js";
 import {
   createCheckoutSession,
   expireCheckoutSession,
@@ -505,6 +507,42 @@ export async function handleGetAllPayments(_req: Request, res: Response) {
   } catch {
     console.error("Get admin payments failed");
     return sendResponse(res, 500, false, "Failed to retrieve payments");
+  }
+}
+
+// শুধু paid order-এর authorized user-কে PDF receipt দেওয়া হয়।
+export async function handleDownloadPaymentReceipt(req: Request, res: Response) {
+  const orderId = req.params.orderId;
+  if (typeof orderId !== "string" || !ObjectId.isValid(orderId)) {
+    return sendResponse(res, 400, false, "Invalid order id");
+  }
+  if (!req.user) {
+    return sendResponse(res, 401, false, "Authentication required");
+  }
+
+  try {
+    const result = await getPaymentReceiptData(orderId, req.user.id, req.user.role);
+    if (result.kind === "not-found") {
+      return sendResponse(res, 404, false, "Order not found");
+    }
+    if (result.kind === "forbidden") {
+      return sendResponse(res, 403, false, "You cannot download this order receipt");
+    }
+    if (result.kind === "not-paid") {
+      return sendResponse(res, 409, false, "Receipt is available only for paid orders");
+    }
+
+    const pdf = await createPaymentReceiptPdf(result.data);
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="haatnexus-receipt-${orderId.slice(-8)}.pdf"`,
+    );
+    res.setHeader("Content-Length", String(pdf.length));
+    return res.status(200).send(pdf);
+  } catch {
+    console.error("Payment receipt generation failed");
+    return sendResponse(res, 500, false, "Could not generate payment receipt");
   }
 }
 

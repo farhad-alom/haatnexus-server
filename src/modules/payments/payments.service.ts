@@ -11,7 +11,9 @@ import {
   type PaymentCurrency,
   type PaymentDocument,
   type PaymentGatewayResponse,
+  type PaymentReceiptData,
 } from "./payments.model.js";
+import { usersCollection } from "../users/users.model.js";
 
 export type CheckoutPreparationResult =
   | { kind: "ready"; order: OrderDocument; payment: PaymentDocument }
@@ -190,6 +192,66 @@ export async function getPaymentByOrder(
     orderId: new ObjectId(orderIdText),
     status: { $in: ["paid", "refunded"] },
   });
+}
+
+// buyer, seller বা admin-এর জন্য paid order receipt data আনা হয়।
+export async function getPaymentReceiptData(
+  orderIdText: string,
+  requesterId: string,
+  requesterRole: string,
+): Promise<
+  | { kind: "ready"; data: PaymentReceiptData }
+  | { kind: "not-found" }
+  | { kind: "forbidden" }
+  | { kind: "not-paid" }
+> {
+  if (!ObjectId.isValid(orderIdText) || !ObjectId.isValid(requesterId)) {
+    return { kind: "not-found" };
+  }
+
+  const orderId = new ObjectId(orderIdText);
+  const order = await ordersCollection.findOne({ _id: orderId });
+  if (!order) return { kind: "not-found" };
+
+  const isBuyer = order.buyerId.equals(new ObjectId(requesterId));
+  const isSeller = order.sellerId.equals(new ObjectId(requesterId));
+  if (requesterRole !== "admin" && !isBuyer && !isSeller) {
+    return { kind: "forbidden" };
+  }
+  if (order.paymentStatus !== "paid") return { kind: "not-paid" };
+
+  const payment = await paymentsCollection.findOne({ orderId, status: "paid" });
+  if (!payment) return { kind: "not-paid" };
+
+  const [buyer, seller] = await Promise.all([
+    usersCollection.findOne({ _id: order.buyerId }, { projection: { name: 1, email: 1 } }),
+    usersCollection.findOne({ _id: order.sellerId }, { projection: { name: 1, email: 1, address: 1, businessName: 1 } }),
+  ]);
+
+  return {
+    kind: "ready",
+    data: {
+      transactionId: payment.transactionId,
+      date: payment.updatedAt,
+      amountBdt: payment.amount,
+      amountUsd: payment.chargeAmountMinor / 100,
+      method: payment.method === "stripe" ? "Stripe" : payment.method,
+      status: "paid",
+      orderId: order._id.toString(),
+      listingTitle: order.listingSnapshot.title,
+      buyer: {
+        name: order.shippingAddress.name || buyer?.name || "Buyer",
+        email: buyer?.email || "Not provided",
+        address: `${order.shippingAddress.address}, ${order.shippingAddress.city}`,
+        phone: order.shippingAddress.phone,
+      },
+      seller: {
+        name: seller?.businessName || seller?.name || "Seller",
+        email: seller?.email || "Not provided",
+        address: seller?.address || "Not provided",
+      },
+    },
+  };
 }
 
 // pending payment-কে failed করে session summary সংরক্ষণ করা হয়।

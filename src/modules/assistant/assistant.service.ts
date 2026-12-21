@@ -6,7 +6,7 @@ import {
   type AssistantListingResult,
 } from "./assistant.model.js";
 
-const GEMINI_MODEL = "gemini-3.8-flash";
+const GEMINI_MODEL = "gemini-3.5-flash-lite";
 const STOP_WORDS = new Set([
   "a", "an", "and", "are", "around", "at", "below", "bdt", "buy", "can",
   "condition", "does", "do", "find", "for", "from", "haatnexus", "how", "i",

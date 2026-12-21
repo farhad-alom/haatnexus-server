@@ -45,5 +45,19 @@ export interface AdminPaymentRecord extends PaymentDocument {
   seller: PaymentUserSummary | null;
 }
 
+// PDF receipt-এ প্রয়োজনীয় অল্প payment, order এবং user data রাখা হয়।
+export interface PaymentReceiptData {
+  transactionId: string;
+  date: Date;
+  amountBdt: number;
+  amountUsd: number;
+  method: string;
+  status: "paid";
+  orderId: string;
+  listingTitle: string;
+  buyer: { name: string; email: string; address: string; phone: string };
+  seller: { name: string; email: string; address: string };
+}
+
 // payments ও users কালেকশনের রেফারেন্স রাখা হয়।
 export const paymentsCollection = db.collection<PaymentDocument>("payments");

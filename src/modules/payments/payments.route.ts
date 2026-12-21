@@ -9,6 +9,7 @@ import {
   handleGetSellerPayments,
   handlePaymentCallback,
   handleRefundPayment,
+  handleDownloadPaymentReceipt,
 } from "./payments.controller.js";
 
 // buyer, seller, admin এবং Stripe callback route তৈরি করা হয়।
@@ -21,6 +22,7 @@ router.get("/callback", handlePaymentCallback);
 router.get("/quote", verifyToken, handleGetCheckoutQuote);
 router.post("/checkout", verifyToken, handleCreateCheckout);
 router.get("/mine", verifyToken, handleGetMyPayments);
+router.get("/:orderId/receipt", verifyToken, handleDownloadPaymentReceipt);
 
 // approved seller নিজের sales payment দেখে।
 router.get("/sales", verifyToken, onlySeller, handleGetSellerPayments);
