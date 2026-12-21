@@ -1,5 +1,6 @@
 ﻿import { Router, type Request, type Response } from "express";
 import categoriesRouter from "./modules/categories/categories.route.js";
+import assistantRouter from "./modules/assistant/assistant.route.js";
 import adminRouter from "./modules/admin/admin.route.js";
 import listingsRouter from "./modules/listings/listings.route.js";
 import notificationsRouter from "./modules/notifications/notifications.route.js";
@@ -23,6 +24,7 @@ router.get("/health", (req: Request, res: Response) => {
 
 // আপলোড, ইউজার, ক্যাটাগরি, listing, order, payment ও সেলার আবেদন রাউট
 router.use("/upload", uploadRouter);
+router.use("/assistant", assistantRouter);
 router.use("/admin", adminRouter);
 router.use("/users", usersRouter);
 router.use("/categories", categoriesRouter);
