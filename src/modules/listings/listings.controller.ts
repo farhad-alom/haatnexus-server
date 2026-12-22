@@ -1,4 +1,4 @@
-import type { Request, Response } from "express";
+﻿import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import { createNotification } from "../notifications/notifications.service.js";
 import { sendResponse } from "../../utils/sendResponse.js";
@@ -12,6 +12,7 @@ import type {
 } from "./listings.model.js";
 import {
   createListing,
+  getAdminFeaturedListings,
   getAdminListings,
   getListingDetails,
   getPublicListings,
@@ -261,7 +262,14 @@ export async function handleGetAdminListings(req: Request, res: Response) {
     const search = getQueryString(req.query.search);
     const status = getQueryString(req.query.status);
     const sortText = getQueryString(req.query.sort);
-    if (search === null || status === null || sortText === null) {
+    const pinned = getQueryString(req.query.pinned);
+    if (
+      search === null ||
+      status === null ||
+      sortText === null ||
+      pinned === null ||
+      (pinned !== undefined && pinned !== "true" && pinned !== "false")
+    ) {
       return sendResponse(res, 400, false, "Invalid admin listing query parameters");
     }
     if (search !== undefined && search.length > 100) {
@@ -290,10 +298,21 @@ export async function handleGetAdminListings(req: Request, res: Response) {
       sort as ListingSort,
       pagination.page,
       pagination.limit,
+      pinned === "true",
     );
     return sendResponse(res, 200, true, "Admin listings fetched successfully", data);
   } catch {
     return sendResponse(res, 500, false, "Failed to fetch admin listings");
+  }
+}
+
+// admin homepage-এ automatic ও pinned featured picks দেখানো হয়।
+export async function handleGetAdminFeaturedListings(_req: Request, res: Response) {
+  try {
+    const listings = await getAdminFeaturedListings();
+    return sendResponse(res, 200, true, "Featured listings retrieved", listings);
+  } catch {
+    return sendResponse(res, 500, false, "Failed to retrieve featured listings");
   }
 }
 
@@ -615,11 +634,14 @@ export async function handleToggleFeaturedListing(req: Request, res: Response) {
       return sendResponse(res, 400, false, "Invalid listing id");
     }
 
-    const listing = await toggleListingFeatured(id);
-    if (!listing) {
+    const result = await toggleListingFeatured(id);
+    if (result.kind === "not-found") {
       return sendResponse(res, 404, false, "Listing not found");
     }
-    return sendResponse(res, 200, true, "Listing featured status updated", listing);
+    if (result.kind === "inactive") {
+      return sendResponse(res, 409, false, "Only active listings can be pinned");
+    }
+    return sendResponse(res, 200, true, "Listing pin status updated", result.listing);
   } catch {
     return sendResponse(res, 500, false, "Failed to update featured status");
   }

@@ -5,6 +5,7 @@ import {
   ordersCollection,
   type CreateListingInput,
   type ListingDocument,
+  type AdminFeaturedListing,
   type ListingPage,
   type ListingSort,
   type UpdateListingInput,
@@ -356,10 +357,218 @@ export async function getPublicListings(
     match.location = createSearchRegex(filters.location);
   }
   if (filters.featured) {
-    match.isFeatured = true;
+    return getFeaturedListingPage(match, page, limit);
   }
 
   return getListingPage(match, sort, page, limit);
+}
+
+// category প্রতি pin অথবা সর্বোচ্চ সফল বিক্রির listing aggregation-এ বাছা হয়।
+async function getFeaturedListingPage(
+  match: Filter<ListingDocument>,
+  page: number,
+  limit: number,
+): Promise<ListingPage> {
+  const result = await listingsCollection
+    .aggregate<{
+      items: ListingWithDetails[];
+      counts: Array<{ total: number }>;
+    }>([
+      { $match: match },
+      {
+        $lookup: {
+          from: "categories",
+          let: { categoryId: "$categoryId" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$_id", "$$categoryId"] },
+                isActive: true,
+              },
+            },
+            { $project: { name: 1 } },
+          ],
+          as: "activeCategory",
+        },
+      },
+      { $unwind: "$activeCategory" },
+      {
+        $lookup: {
+          from: "orders",
+          let: { sellerId: "$sellerId" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$sellerId", "$$sellerId"] },
+                paymentStatus: "paid",
+                status: { $in: ["confirmed", "shipped", "delivered"] },
+              },
+            },
+            { $count: "total" },
+          ],
+          as: "sellerSalesResult",
+        },
+      },
+      {
+        $set: {
+          sellerSales: {
+            $ifNull: [{ $arrayElemAt: ["$sellerSalesResult.total", 0] }, 0],
+          },
+          isPinned: { $eq: [{ $ifNull: ["$isFeatured", false] }, true] },
+        },
+      },
+      { $sort: { categoryId: 1, isPinned: -1, sellerSales: -1, createdAt: -1, _id: -1 } },
+      {
+        $group: {
+          _id: "$categoryId",
+          listing: { $first: "$$ROOT" },
+          categoryName: { $first: "$activeCategory.name" },
+        },
+      },
+      {
+        $replaceWith: {
+          $mergeObjects: [
+            "$listing",
+            {
+              categoryName: "$categoryName",
+              salesCount: "$listing.sellerSales",
+              reason: {
+                $cond: [
+                  "$listing.isPinned",
+                  "Pinned by admin",
+                  { $cond: [{ $gt: ["$listing.sellerSales", 0] }, "Top seller", "Newest"] },
+                ],
+              },
+            },
+          ],
+        },
+      },
+      { $sort: { salesCount: -1, createdAt: -1, _id: -1 } },
+      { $unset: ["activeCategory", "sellerSalesResult", "sellerSales", "isPinned", "categoryName", "salesCount", "reason"] },
+      {
+        $facet: {
+          items: [
+            { $skip: (page - 1) * limit },
+            { $limit: limit },
+            ...listingDetailsStages(),
+          ],
+          counts: [{ $count: "total" }],
+        },
+      },
+    ])
+    .next();
+
+  return {
+    items: result?.items || [],
+    total: result?.counts[0]?.total || 0,
+    page,
+    totalPages: Math.ceil((result?.counts[0]?.total || 0) / limit),
+  };
+}
+
+// admin homepage card-এর picks একই aggregation থেকে reason সহ ফেরত যায়।
+export async function getAdminFeaturedListings(): Promise<AdminFeaturedListing[]> {
+  const result = await listingsCollection
+    .aggregate<AdminFeaturedListing>([
+      { $match: { status: "active", isDeleted: { $ne: true } } },
+      {
+        $lookup: {
+          from: "categories",
+          let: { categoryId: "$categoryId" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$_id", "$$categoryId"] },
+                isActive: true,
+              },
+            },
+            { $project: { name: 1 } },
+          ],
+          as: "activeCategory",
+        },
+      },
+      { $unwind: "$activeCategory" },
+      {
+        $lookup: {
+          from: "orders",
+          let: { sellerId: "$sellerId" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$sellerId", "$$sellerId"] },
+                paymentStatus: "paid",
+                status: { $in: ["confirmed", "shipped", "delivered"] },
+              },
+            },
+            { $count: "total" },
+          ],
+          as: "sellerSalesResult",
+        },
+      },
+      {
+        $lookup: {
+          from: "users",
+          localField: "sellerId",
+          foreignField: "_id",
+          pipeline: [{ $project: { name: 1, businessName: 1 } }],
+          as: "sellerDocument",
+        },
+      },
+      {
+        $set: {
+          sellerSales: { $ifNull: [{ $arrayElemAt: ["$sellerSalesResult.total", 0] }, 0] },
+          isPinned: { $eq: [{ $ifNull: ["$isFeatured", false] }, true] },
+          sellerName: {
+            $ifNull: [
+              { $arrayElemAt: ["$sellerDocument.businessName", 0] },
+              { $ifNull: [{ $arrayElemAt: ["$sellerDocument.name", 0] }, "Unknown seller"] },
+            ],
+          },
+        },
+      },
+      { $sort: { categoryId: 1, isPinned: -1, sellerSales: -1, createdAt: -1, _id: -1 } },
+      {
+        $group: {
+          _id: "$categoryId",
+          listing: { $first: "$$ROOT" },
+          categoryName: { $first: "$activeCategory.name" },
+        },
+      },
+      {
+        $replaceWith: {
+          $mergeObjects: [
+            "$listing",
+            {
+              categoryName: "$categoryName",
+              salesCount: "$listing.sellerSales",
+              reason: {
+                $cond: [
+                  "$listing.isPinned",
+                  "Pinned by admin",
+                  { $cond: [{ $gt: ["$listing.sellerSales", 0] }, "Top seller", "Newest"] },
+                ],
+              },
+            },
+          ],
+        },
+      },
+      { $sort: { salesCount: -1, createdAt: -1, _id: -1 } },
+      { $limit: 6 },
+      {
+        $project: {
+          _id: { $toString: "$_id" },
+          category: "$categoryName",
+          title: 1,
+          image: { $arrayElemAt: ["$images", 0] },
+          price: 1,
+          sellerName: 1,
+          salesCount: 1,
+          reason: 1,
+        },
+      },
+    ])
+    .toArray();
+  return result;
 }
 
 // active listing এবং নিজের বা admin-এর pending listing detail-এ দেখা যায়।
@@ -416,6 +625,7 @@ export async function getAdminListings(
   sort: ListingSort,
   page: number,
   limit: number,
+  pinnedOnly = false,
 ): Promise<ListingPage> {
   const match: Filter<ListingDocument> = { isDeleted: { $ne: true } };
   if (search) {
@@ -424,6 +634,9 @@ export async function getAdminListings(
   }
   if (status) {
     match.status = status;
+  }
+  if (pinnedOnly) {
+    match.isFeatured = true;
   }
 
   return getListingPage(match, sort, page, limit);
@@ -452,25 +665,53 @@ export async function updateListingReviewStatus(
 // admin-এর জন্য listing-এর featured অবস্থা toggle করা হয়।
 export async function toggleListingFeatured(
   id: string,
-): Promise<ListingDocument | null> {
+): Promise<
+  | { kind: "updated"; listing: ListingDocument }
+  | { kind: "not-found" }
+  | { kind: "inactive" }
+> {
   if (!ObjectId.isValid(id)) {
-    return null;
+    return { kind: "not-found" };
   }
 
-  return listingsCollection.findOneAndUpdate(
-    { _id: new ObjectId(id), isDeleted: { $ne: true } },
-    [
-      {
-        $set: {
-          isFeatured: {
-            $not: [{ $ifNull: ["$isFeatured", false] }],
-          },
-          updatedAt: new Date(),
-        },
-      },
-    ],
+  const listingId = new ObjectId(id);
+  const listing = await listingsCollection.findOne({
+    _id: listingId,
+    isDeleted: { $ne: true },
+  });
+  if (!listing) return { kind: "not-found" };
+
+  if (listing.isFeatured) {
+    const unpinned = await listingsCollection.findOneAndUpdate(
+      { _id: listingId, isDeleted: { $ne: true }, isFeatured: true },
+      { $set: { isFeatured: false, updatedAt: new Date() } },
+      { returnDocument: "after" },
+    );
+    if (!unpinned) return { kind: "not-found" };
+    return { kind: "updated", listing: unpinned };
+  }
+  if (listing.status !== "active") return { kind: "inactive" };
+  const category = await categoriesCollection.findOne({
+    _id: listing.categoryId,
+    isActive: true,
+  });
+  if (!category) return { kind: "inactive" };
+
+  await listingsCollection.updateMany(
+    {
+      categoryId: listing.categoryId,
+      _id: { $ne: listingId },
+      isFeatured: true,
+    },
+    { $set: { isFeatured: false, updatedAt: new Date() } },
+  );
+  const pinned = await listingsCollection.findOneAndUpdate(
+    { _id: listingId, status: "active", isDeleted: { $ne: true } },
+    { $set: { isFeatured: true, updatedAt: new Date() } },
     { returnDocument: "after" },
   );
+  if (!pinned) return { kind: "not-found" };
+  return { kind: "updated", listing: pinned };
 }
 
 // admin listing-কে লুকিয়ে রেখে আগের order reference সংরক্ষণ করে।

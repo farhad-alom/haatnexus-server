@@ -58,6 +58,18 @@ export interface ListingPage {
   totalPages: number;
 }
 
+// admin featured card-এর নিরাপদ field রাখা হয়।
+export interface AdminFeaturedListing {
+  _id: string;
+  category: string;
+  title: string;
+  image: string;
+  price: number;
+  sellerName: string;
+  salesCount: number;
+  reason: "Pinned by admin" | "Top seller" | "Newest";
+}
+
 export interface PublicListingFilters {
   search?: string;
   categoryId?: ObjectId;

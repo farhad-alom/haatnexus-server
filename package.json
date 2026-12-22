@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit",
     "make-admin": "tsx src/scripts/makeAdmin.ts",
     "seed:categories": "tsx src/scripts/seedCategories.ts",
-    "set:featured": "tsx src/scripts/setFeatured.ts"
+    "clear:featured": "tsx src/scripts/clearFeatured.ts"
   },
   "keywords": [],
   "author": "",
