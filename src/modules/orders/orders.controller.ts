@@ -2,6 +2,8 @@ import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import { createNotification } from "../notifications/notifications.service.js";
 import { sendResponse } from "../../utils/sendResponse.js";
+import { sendEmail } from "../../utils/sendEmail.js";
+import { usersCollection } from "../users/users.model.js";
 import type { ShippingAddress } from "./orders.model.js";
 import {
   cancelOrder,
@@ -178,6 +180,22 @@ export async function handleShipOrder(req: Request, res: Response) {
         `Your order "${result.order.listingSnapshot.title}" has been shipped`,
         `/dashboard/user/orders/${result.order._id.toString()}`,
       );
+      // order shipped হলে buyer-কে email পাঠানো হয়।
+      try {
+        const buyer = await usersCollection.findOne(
+          { _id: result.order.buyerId },
+          { projection: { email: 1 } },
+        );
+        if (buyer?.email) {
+          await sendEmail(
+            buyer.email,
+            "Your HaatNexus order has shipped",
+            `<p>Your order ${result.order._id.toString()} has shipped.</p><p>Check your order page for updates.</p>`,
+          );
+        }
+      } catch {
+        console.error("Order shipped email could not be prepared");
+      }
     }
     return sendOrderActionResult(res, result);
   } catch (error) {
@@ -206,6 +224,22 @@ export async function handleDeliverOrder(req: Request, res: Response) {
         `Order "${result.order.listingSnapshot.title}" was delivered`,
         `/dashboard/seller/sales`,
       );
+      // order delivered হলে seller-কে email পাঠানো হয়।
+      try {
+        const seller = await usersCollection.findOne(
+          { _id: result.order.sellerId },
+          { projection: { email: 1 } },
+        );
+        if (seller?.email) {
+          await sendEmail(
+            seller.email,
+            "Your HaatNexus order was delivered",
+            `<p>Order ${result.order._id.toString()} was marked as delivered.</p>`,
+          );
+        }
+      } catch {
+        console.error("Order delivered email could not be prepared");
+      }
     }
     return sendOrderActionResult(res, result);
   } catch (error) {

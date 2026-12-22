@@ -4,6 +4,8 @@ import type Stripe from "stripe";
 import { createNotification } from "../notifications/notifications.service.js";
 import { getOrderById } from "../orders/orders.service.js";
 import { sendResponse } from "../../utils/sendResponse.js";
+import { sendEmail } from "../../utils/sendEmail.js";
+import { usersCollection } from "../users/users.model.js";
 import type { PaymentDocument, PaymentGatewayResponse } from "./payments.model.js";
 import {
   findPaymentForSession,
@@ -465,6 +467,38 @@ export async function handlePaymentCallback(req: Request, res: Response) {
         `New order placed for "${paidOrder.listingSnapshot.title}"`,
         `/dashboard/seller/sales`,
       );
+      // payment-এর পরে buyer-কে receipt তথ্যসহ email পাঠানো হয়।
+      try {
+        const buyer = await usersCollection.findOne(
+          { _id: paidOrder.buyerId },
+          { projection: { email: 1 } },
+        );
+        if (buyer?.email) {
+          await sendEmail(
+            buyer.email,
+            "Your HaatNexus payment was successful",
+            `<p>Your HaatNexus payment was successful.</p><p>Order amount: BDT ${paidOrder.amount.toFixed(2)}</p><p>Amount charged by Stripe: USD ${(payment.chargeAmountMinor / 100).toFixed(2)}</p><p>Transaction: ${payment.transactionId}</p>`,
+          );
+        }
+      } catch {
+        console.error("Buyer payment email could not be prepared");
+      }
+      // seller-কে নতুন paid order-এর সংক্ষিপ্ত তথ্য পাঠানো হয়।
+      try {
+        const seller = await usersCollection.findOne(
+          { _id: paidOrder.sellerId },
+          { projection: { email: 1 } },
+        );
+        if (seller?.email) {
+          await sendEmail(
+            seller.email,
+            "You received a new HaatNexus order",
+            `<p>A new paid order was placed on HaatNexus.</p><p>Order amount: BDT ${paidOrder.amount.toFixed(2)}</p><p>Amount charged by Stripe: USD ${(payment.chargeAmountMinor / 100).toFixed(2)}</p><p>Order: ${paidOrder._id.toString()}</p>`,
+          );
+        }
+      } catch {
+        console.error("Seller order email could not be prepared");
+      }
     }
     return redirectToCheckoutResult(
       res,

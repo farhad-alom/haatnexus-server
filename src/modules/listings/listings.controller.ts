@@ -2,6 +2,8 @@ import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import { createNotification } from "../notifications/notifications.service.js";
 import { sendResponse } from "../../utils/sendResponse.js";
+import { sendEmail } from "../../utils/sendEmail.js";
+import { usersCollection } from "../users/users.model.js";
 import type {
   ListingCondition,
   ListingSort,
@@ -570,6 +572,23 @@ async function handleReviewListing(
         : `Your listing "${listing.title}" was rejected`,
       `/listings/${listing._id.toString()}`,
     );
+    // listing review-এর ফল seller-কে email-এও জানানো হয়।
+    try {
+      const seller = await usersCollection.findOne(
+        { _id: listing.sellerId },
+        { projection: { email: 1 } },
+      );
+      if (seller?.email) {
+        const approved = status === "active";
+        await sendEmail(
+          seller.email,
+          approved ? "Your listing was approved" : "Your listing was rejected",
+          `<p>Your HaatNexus listing was ${approved ? "approved and is now active" : "rejected by the admin"}.</p>`,
+        );
+      }
+    } catch {
+      console.error("Listing review email could not be prepared");
+    }
     const message =
       status === "active" ? "Listing approved successfully" : "Listing rejected successfully";
     return sendResponse(res, 200, true, message, listing);

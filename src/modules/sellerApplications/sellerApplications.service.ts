@@ -1,5 +1,6 @@
 import { ObjectId } from "mongodb";
 import { createNotification } from "../notifications/notifications.service.js";
+import { sendEmail } from "../../utils/sendEmail.js";
 import {
   sellerApplicationsCollection,
   usersCollection,
@@ -161,6 +162,22 @@ export async function approveSellerApplication(
     "Your seller application was approved",
     "/dashboard/seller",
   );
+  // আবেদনের অনুমোদন applicant-কে email-এও জানানো হয়।
+  try {
+    const applicant = await usersCollection.findOne(
+      { _id: application.userId },
+      { projection: { email: 1 } },
+    );
+    if (applicant?.email) {
+      await sendEmail(
+        applicant.email,
+        "Your HaatNexus seller application was approved",
+        "<p>Your seller application was approved. You can now manage your seller account on HaatNexus.</p>",
+      );
+    }
+  } catch {
+    console.error("Seller approval email could not be prepared");
+  }
 
   return updatedApp;
 }
@@ -204,6 +221,22 @@ export async function rejectSellerApplication(
     "Your seller application was rejected",
     "/dashboard/user/become-seller",
   );
+  // আবেদনের প্রত্যাখ্যান applicant-কে email-এও জানানো হয়।
+  try {
+    const applicant = await usersCollection.findOne(
+      { _id: application.userId },
+      { projection: { email: 1 } },
+    );
+    if (applicant?.email) {
+      await sendEmail(
+        applicant.email,
+        "Your HaatNexus seller application was rejected",
+        "<p>Your seller application was not approved. Please review your information before applying again.</p>",
+      );
+    }
+  } catch {
+    console.error("Seller rejection email could not be prepared");
+  }
 
   return updatedApp;
 }
