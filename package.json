@@ -10,7 +10,8 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "make-admin": "tsx src/scripts/makeAdmin.ts",
-    "seed:categories": "tsx src/scripts/seedCategories.ts"
+    "seed:categories": "tsx src/scripts/seedCategories.ts",
+    "set:featured": "tsx src/scripts/setFeatured.ts"
   },
   "keywords": [],
   "author": "",
