@@ -12,6 +12,7 @@ import {
   getAdminUserDetails,
   getAdminUsers,
   promoteUserToSeller,
+  reviewPendingSeller,
   setUserBanned,
   suspendSeller,
 } from "./admin.service.js";
@@ -355,4 +356,43 @@ export async function handleSuspendSeller(req: Request, res: Response) {
     console.error("Suspend seller failed:", error);
     return sendResponse(res, 500, false, "Failed to suspend seller");
   }
+}
+
+// pending seller (যাদের আলাদা application নেই তারাও) approve বা reject করা হয়।
+async function handleReviewSellerDecision(
+  req: Request,
+  res: Response,
+  decision: "approved" | "rejected",
+) {
+  try {
+    const id = typeof req.params.id === "string" ? req.params.id : "";
+    if (!ObjectId.isValid(id)) {
+      return sendResponse(res, 400, false, "Invalid seller id");
+    }
+    const result = await reviewPendingSeller(id, decision, req.user!.id);
+    if (result.kind === "not-found") {
+      return sendResponse(res, 404, false, "Seller not found");
+    }
+    if (result.kind === "not-pending") {
+      return sendResponse(res, 409, false, "Only pending sellers can be reviewed");
+    }
+    return sendResponse(
+      res,
+      200,
+      true,
+      decision === "approved" ? "Seller approved successfully" : "Seller rejected successfully",
+      result.user,
+    );
+  } catch (error) {
+    console.error("Review seller failed:", error);
+    return sendResponse(res, 500, false, "Failed to review seller");
+  }
+}
+
+export async function handleApproveSeller(req: Request, res: Response) {
+  return handleReviewSellerDecision(req, res, "approved");
+}
+
+export async function handleRejectSeller(req: Request, res: Response) {
+  return handleReviewSellerDecision(req, res, "rejected");
 }

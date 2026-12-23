@@ -93,6 +93,19 @@ async function findMatchingListings(message: string): Promise<AssistantListingMa
     },
     {
       $lookup: {
+        from: "users",
+        localField: "sellerId",
+        foreignField: "_id",
+        pipeline: [
+          { $match: { isBanned: { $ne: true } } },
+          { $project: { _id: 1 } },
+        ],
+        as: "activeSeller",
+      },
+    },
+    { $unwind: "$activeSeller" },
+    {
+      $lookup: {
         from: "categories",
         localField: "categoryId",
         foreignField: "_id",

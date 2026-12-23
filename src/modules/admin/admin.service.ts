@@ -10,6 +10,8 @@ import {
   type AdminUserView,
 } from "./admin.model.js";
 import type { UserDocument } from "../users/users.model.js";
+import { createNotification } from "../notifications/notifications.service.js";
+import { sendEmail } from "../../utils/sendEmail.js";
 
 const USER_PROJECTION = {
   name: 1,
@@ -392,4 +394,71 @@ export async function suspendSeller(
   return updated
     ? { kind: "updated", user: updated }
     : { kind: "not-found" };
+}
+
+// application না থাকা pending seller-কেও approve/reject করে notification ও email পাঠানো হয়।
+export async function reviewPendingSeller(
+  id: string,
+  decision: "approved" | "rejected",
+  adminId: string,
+): Promise<
+  | { kind: "updated"; user: AdminUserView }
+  | { kind: "not-found" }
+  | { kind: "not-pending" }
+> {
+  const sellerId = new ObjectId(id);
+  const now = new Date();
+  const updated = await adminUsersCollection.findOneAndUpdate(
+    { _id: sellerId, role: "seller", sellerStatus: "pending" },
+    { $set: { sellerStatus: decision, updatedAt: now } },
+    { returnDocument: "after", projection: USER_PROJECTION },
+  );
+  if (!updated) {
+    const existing = await adminUsersCollection.findOne(
+      { _id: sellerId, role: "seller" },
+      { projection: { _id: 1 } },
+    );
+    return existing ? { kind: "not-pending" } : { kind: "not-found" };
+  }
+
+  // কোনো pending sellerApplication থাকলে সেটিও একই সিদ্ধান্তে হালনাগাদ করা হয়।
+  await adminSellerApplicationsCollection.updateMany(
+    { userId: sellerId, status: "pending" },
+    {
+      $set: {
+        status: decision,
+        reviewedBy: new ObjectId(adminId),
+        reviewedAt: now,
+        updatedAt: now,
+      },
+    },
+  );
+
+  await createNotification(
+    sellerId,
+    decision === "approved"
+      ? "Your seller application was approved"
+      : "Your seller application was rejected",
+    decision === "approved"
+      ? "/dashboard/seller"
+      : "/dashboard/user/become-seller",
+  );
+
+  try {
+    if (updated.email) {
+      await sendEmail(
+        updated.email,
+        decision === "approved"
+          ? "Your HaatNexus seller application was approved"
+          : "Your HaatNexus seller application was rejected",
+        decision === "approved"
+          ? "<p>Your seller account was approved. You can now manage your seller dashboard on HaatNexus.</p>"
+          : "<p>Your seller account request was not approved. Please review your details before applying again.</p>",
+      );
+    }
+  } catch {
+    console.error("Seller review email could not be prepared");
+  }
+
+  return { kind: "updated", user: updated };
 }

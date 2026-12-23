@@ -3,6 +3,7 @@ import { verifyToken } from "../../middlewares/auth.js";
 import { onlyAdmin } from "../../middlewares/roles.js";
 import {
   handleBanUser,
+  handleApproveSeller,
   handleGetAdminOrderDetails,
   handleGetAdminOrders,
   handleGetAdminSellerDetails,
@@ -10,6 +11,7 @@ import {
   handleGetAdminUserDetails,
   handleGetAdminUsers,
   handlePromoteUser,
+  handleRejectSeller,
   handleSuspendSeller,
   handleUnbanUser,
 } from "./admin.controller.js";
@@ -27,6 +29,8 @@ router.patch("/users/:id/promote", handlePromoteUser);
 
 router.get("/sellers", handleGetAdminSellers);
 router.get("/sellers/:id", handleGetAdminSellerDetails);
+router.patch("/sellers/:id/approve", handleApproveSeller);
+router.patch("/sellers/:id/reject", handleRejectSeller);
 router.patch("/sellers/:id/suspend", handleSuspendSeller);
 
 router.get("/orders", handleGetAdminOrders);

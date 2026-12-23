@@ -6,6 +6,7 @@ import {
   type OrderStatus,
   type ShippingAddress,
 } from "./orders.model.js";
+import { usersCollection } from "../users/users.model.js";
 
 export type CreateOrderResult =
   | { kind: "created" | "existing"; order: OrderDocument }
@@ -52,9 +53,22 @@ export async function createOrder(
     return { kind: "listing-unavailable" };
   }
 
+  const seller = await usersCollection.findOne(
+    { _id: listing.sellerId },
+    { projection: { isBanned: 1 } },
+  );
+  if (!seller || seller.isBanned === true) {
+    return { kind: "listing-unavailable" };
+  }
+
   const existingOrder = await findOpenOrder(buyerId, listingId);
   if (existingOrder) {
-    return { kind: "existing", order: existingOrder };
+    const updatedOrder = await ordersCollection.findOneAndUpdate(
+      { _id: existingOrder._id, status: "pending", paymentStatus: "unpaid" },
+      { $set: { shippingAddress, updatedAt: new Date() } },
+      { returnDocument: "after" },
+    );
+    return { kind: "existing", order: updatedOrder || existingOrder };
   }
 
   const now = new Date();

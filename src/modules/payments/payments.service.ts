@@ -61,6 +61,13 @@ export async function getCheckoutQuoteSource(
   if (listing.sellerId.equals(new ObjectId(buyerIdText))) {
     return { kind: "forbidden" };
   }
+  const seller = await usersCollection.findOne(
+    { _id: listing.sellerId },
+    { projection: { isBanned: 1 } },
+  );
+  if (!seller || seller.isBanned === true) {
+    return { kind: "unavailable" };
+  }
 
   return { kind: "ready", amountBdt: listing.price };
 }
@@ -105,6 +112,13 @@ export async function prepareCheckout(
     isDeleted: { $ne: true },
   });
   if (!listing) {
+    return { kind: "listing-unavailable" };
+  }
+  const seller = await usersCollection.findOne(
+    { _id: listing.sellerId },
+    { projection: { isBanned: 1 } },
+  );
+  if (!seller || seller.isBanned === true) {
     return { kind: "listing-unavailable" };
   }
 

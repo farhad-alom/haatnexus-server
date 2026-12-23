@@ -129,7 +129,7 @@ export async function updateListingBySeller(
     ...updates,
     updatedAt: new Date(),
   };
-  if (currentListing.status === "active") {
+  if (currentListing.status === "active" || currentListing.status === "rejected") {
     fieldsToSet.status = "pending";
   }
 
@@ -289,16 +289,38 @@ interface ListingPageAggregate extends Document {
   counts: Array<{ total: number }>;
 }
 
+// public ও featured query-তে banned seller-দের listing বাদ দেওয়ার pipeline stage।
+function activeSellerStages(): Document[] {
+  return [
+    {
+      $lookup: {
+        from: "users",
+        localField: "sellerId",
+        foreignField: "_id",
+        pipeline: [
+          { $match: { isBanned: { $ne: true } } },
+          { $project: { _id: 1 } },
+        ],
+        as: "activeSellerDocuments",
+      },
+    },
+    { $unwind: "$activeSellerDocuments" },
+    { $unset: "activeSellerDocuments" },
+  ];
+}
+
 // pagination ও join-সহ listing ফলাফল MongoDB থেকেই তৈরি করা হয়।
 async function getListingPage(
   filter: Filter<ListingDocument>,
   sort: ListingSort,
   page: number,
   limit: number,
+  excludeBannedSellers = false,
 ): Promise<ListingPage> {
   const result = await listingsCollection
     .aggregate<ListingPageAggregate>([
       { $match: filter },
+      ...(excludeBannedSellers ? activeSellerStages() : []),
       {
         $facet: {
           items: [
@@ -360,7 +382,7 @@ export async function getPublicListings(
     return getFeaturedListingPage(match, page, limit);
   }
 
-  return getListingPage(match, sort, page, limit);
+  return getListingPage(match, sort, page, limit, true);
 }
 
 // category প্রতি pin অথবা সর্বোচ্চ সফল বিক্রির listing aggregation-এ বাছা হয়।
@@ -375,6 +397,7 @@ async function getFeaturedListingPage(
       counts: Array<{ total: number }>;
     }>([
       { $match: match },
+      ...activeSellerStages(),
       {
         $lookup: {
           from: "categories",
@@ -471,6 +494,7 @@ export async function getAdminFeaturedListings(): Promise<AdminFeaturedListing[]
   const result = await listingsCollection
     .aggregate<AdminFeaturedListing>([
       { $match: { status: "active", isDeleted: { $ne: true } } },
+      ...activeSellerStages(),
       {
         $lookup: {
           from: "categories",
@@ -591,9 +615,35 @@ export async function getListingDetails(
     });
   }
 
+  const existing = await listingsCollection.findOne({
+    _id: new ObjectId(id),
+    isDeleted: { $ne: true },
+    $or: allowedStatuses,
+  });
+  if (!existing) {
+    return null;
+  }
+
+  // banned seller-এর listing public details-এ লুকানো হয় (admin ও owner ছাড়া)।
+  const isPrivilegedViewer =
+    viewerRole === "admin" ||
+    (Boolean(viewerId) && existing.sellerId.toString() === viewerId);
+  if (!isPrivilegedViewer) {
+    const activeSeller = await listingsCollection
+      .aggregate<{ _id: ObjectId }>([
+        { $match: { _id: existing._id } },
+        ...activeSellerStages(),
+        { $project: { _id: 1 } },
+      ])
+      .next();
+    if (!activeSeller) {
+      return null;
+    }
+  }
+
   const listing = await listingsCollection.findOneAndUpdate(
     {
-      _id: new ObjectId(id),
+      _id: existing._id,
       isDeleted: { $ne: true },
       $or: allowedStatuses,
     },
@@ -639,7 +689,7 @@ export async function getAdminListings(
     match.isFeatured = true;
   }
 
-  return getListingPage(match, sort, page, limit);
+  return getListingPage(match, sort, page, limit, true);
 }
 
 // pending listing-কে admin active অথবা rejected করে।
