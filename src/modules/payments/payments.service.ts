@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { MongoServerError, ObjectId, type Filter } from "mongodb";
 import {
   ordersCollection,
@@ -11,6 +11,7 @@ import {
   type PaymentCurrency,
   type PaymentDocument,
   type PaymentGatewayResponse,
+  type PaymentMethod,
   type PaymentReceiptData,
 } from "./payments.model.js";
 import { usersCollection } from "../users/users.model.js";
@@ -64,6 +65,11 @@ export async function getCheckoutQuoteSource(
   return { kind: "ready", amountBdt: listing.price };
 }
 
+// SSLCommerz tran_id সীমা (সর্বোচ্চ ৩০ অক্ষর) মেনে unique transaction id তৈরি করা হয়।
+function createTransactionId(): string {
+  return `HN${randomBytes(12).toString("hex").toUpperCase()}`;
+}
+
 // buyer, order ও listing যাচাই করে pending payment তৈরি বা পুনরায় ব্যবহার করা হয়।
 export async function prepareCheckout(
   orderIdText: string,
@@ -71,6 +77,7 @@ export async function prepareCheckout(
   expectedAmountBdt: number,
   currency: PaymentCurrency,
   chargeAmountMinor: number,
+  method: PaymentMethod = "stripe",
 ): Promise<CheckoutPreparationResult> {
   if (!ObjectId.isValid(orderIdText) || !ObjectId.isValid(buyerIdText)) {
     return { kind: "not-found" };
@@ -117,11 +124,11 @@ export async function prepareCheckout(
   const now = new Date();
   const document: Omit<PaymentDocument, "_id"> = {
     orderId,
-    transactionId: randomUUID(),
+    transactionId: createTransactionId(),
     amount: order.amount,
     currency,
     chargeAmountMinor,
-    method: "stripe",
+    method,
     status: "pending",
     gatewayResponse: {},
     createdAt: now,
@@ -167,6 +174,30 @@ export async function saveCheckoutSession(
   return result.matchedCount === 1;
 }
 
+// SSLCommerz sessionkey payment record-এ সংরক্ষণ করা হয়।
+export async function saveSslcommerzSession(
+  paymentId: ObjectId,
+  sessionKey: string,
+): Promise<boolean> {
+  const result = await paymentsCollection.updateOne(
+    { _id: paymentId, status: "pending" },
+    {
+      $set: {
+        "gatewayResponse.sslcommerzSessionKey": sessionKey,
+        updatedAt: new Date(),
+      },
+    },
+  );
+  return result.matchedCount === 1;
+}
+
+// transactionId দিয়ে payment খুঁজে পাওয়া হয়।
+export async function findPaymentByTransactionId(
+  transactionId: string,
+): Promise<PaymentDocument | null> {
+  return paymentsCollection.findOne({ transactionId });
+}
+
 // session id অথবা transaction id দিয়ে payment খুঁজে পাওয়া হয়।
 export async function findPaymentForSession(
   sessionId: string,
@@ -181,17 +212,25 @@ export async function findPaymentForSession(
   return paymentsCollection.findOne({ transactionId });
 }
 
-// order id দিয়ে payment খুঁজে পাওয়া হয়।
+// order id দিয়ে paid payment আগে, না থাকলে সর্বশেষ refunded payment আনা হয়।
 export async function getPaymentByOrder(
   orderIdText: string,
 ): Promise<PaymentDocument | null> {
   if (!ObjectId.isValid(orderIdText)) {
     return null;
   }
-  return paymentsCollection.findOne({
-    orderId: new ObjectId(orderIdText),
-    status: { $in: ["paid", "refunded"] },
+  const orderId = new ObjectId(orderIdText);
+  const paidPayment = await paymentsCollection.findOne({
+    orderId,
+    status: "paid",
   });
+  if (paidPayment) {
+    return paidPayment;
+  }
+  return paymentsCollection.findOne(
+    { orderId, status: "refunded" },
+    { sort: { updatedAt: -1 } },
+  );
 }
 
 // buyer, seller বা admin-এর জন্য paid order receipt data আনা হয়।
@@ -228,14 +267,19 @@ export async function getPaymentReceiptData(
     usersCollection.findOne({ _id: order.sellerId }, { projection: { name: 1, email: 1, address: 1, businessName: 1 } }),
   ]);
 
+  const paymentCurrency = payment.currency || "usd";
+  const paymentMethod = payment.method || "stripe";
+
   return {
     kind: "ready",
     data: {
       transactionId: payment.transactionId,
       date: payment.updatedAt,
       amountBdt: payment.amount,
-      amountUsd: payment.chargeAmountMinor / 100,
-      method: payment.method === "stripe" ? "Stripe" : payment.method,
+      currency: paymentCurrency,
+      amountUsd:
+        paymentCurrency === "usd" ? payment.chargeAmountMinor / 100 : undefined,
+      method: paymentMethod === "sslcommerz" ? "SSLCommerz" : "Stripe",
       status: "paid",
       orderId: order._id.toString(),
       listingTitle: order.listingSnapshot.title,
@@ -316,6 +360,95 @@ export async function markPaymentPaid(
     }
     throw error;
   }
+}
+
+// যাচাইকৃত SSLCommerz পেমেন্টকে একবারই paid করা হয়।
+export async function markSslcommerzPaymentPaid(
+  paymentId: ObjectId,
+  valId: string,
+  bankTranId: string,
+): Promise<"updated" | "not-pending" | "duplicate-paid"> {
+  try {
+    const result = await paymentsCollection.updateOne(
+      { _id: paymentId, status: "pending" },
+      {
+        $set: {
+          status: "paid",
+          "gatewayResponse.sslcommerzValId": valId,
+          "gatewayResponse.sslcommerzBankTranId": bankTranId,
+          "gatewayResponse.refundRequired": false,
+          "gatewayResponse.fulfillmentStatus": "processing",
+          updatedAt: new Date(),
+        },
+        $unset: { "gatewayResponse.refundOrderMode": "" },
+      },
+    );
+    return result.modifiedCount === 1 ? "updated" : "not-pending";
+  } catch (error) {
+    if (error instanceof MongoServerError && error.code === 11000) {
+      return "duplicate-paid";
+    }
+    throw error;
+  }
+}
+
+// SSLCommerz risk_level=1 হলে order auto-confirm না করে manual review-এর জন্য ফ্ল্যাগ করা হয়।
+export async function markSslcommerzPaymentRiskFlag(
+  paymentId: ObjectId,
+  valId: string,
+  bankTranId: string,
+  riskLevel: number,
+): Promise<void> {
+  await paymentsCollection.updateOne(
+    { _id: paymentId, status: "pending" },
+    {
+      $set: {
+        "gatewayResponse.sslcommerzValId": valId,
+        "gatewayResponse.sslcommerzBankTranId": bankTranId,
+        "gatewayResponse.sslcommerzRiskLevel": riskLevel,
+        updatedAt: new Date(),
+      },
+    },
+  );
+}
+
+// SSLCommerz refund processing অবস্থায় থাকলে paid status রেখে reference সংরক্ষণ করা হয়।
+export async function saveSslcommerzRefundPending(
+  paymentId: ObjectId,
+  refundRefId: string,
+  refundStatus: string,
+): Promise<void> {
+  await paymentsCollection.updateOne(
+    { _id: paymentId, status: "paid" },
+    {
+      $set: {
+        "gatewayResponse.sslcommerzRefundRefId": refundRefId,
+        "gatewayResponse.sslcommerzRefundStatus": refundStatus,
+        updatedAt: new Date(),
+      },
+    },
+  );
+}
+
+// SSLCommerz refund নিশ্চিত হলে payment refunded করা হয়।
+export async function markSslcommerzPaymentRefunded(
+  paymentId: ObjectId,
+  refundRefId: string,
+  refundStatus: string,
+): Promise<boolean> {
+  const result = await paymentsCollection.updateOne(
+    { _id: paymentId, status: { $in: ["pending", "paid", "failed"] } },
+    {
+      $set: {
+        status: "refunded",
+        "gatewayResponse.sslcommerzRefundRefId": refundRefId,
+        "gatewayResponse.sslcommerzRefundStatus": refundStatus,
+        "gatewayResponse.refundRequired": false,
+        updatedAt: new Date(),
+      },
+    },
+  );
+  return result.modifiedCount === 1;
 }
 
 // Stripe refund সফল হলে payment-এর refund summary ও status সংরক্ষণ করা হয়।

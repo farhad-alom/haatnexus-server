@@ -104,10 +104,17 @@ export function createPaymentReceiptPdf(data: PaymentReceiptData): Promise<Buffe
       .text(formatBdt(data.amountBdt), totalX + 105, summaryY, { width: 125, align: "right" });
     document.moveTo(totalX, summaryY + 25).lineTo(totalX + 230, summaryY + 25)
       .lineWidth(0.8).stroke(BORDER);
-    document.font("Helvetica").fontSize(9).fillColor(MUTED)
-      .text("Charged by Stripe (USD)", totalX, summaryY + 35, { width: 135 });
-    document.font("Helvetica-Bold").fontSize(10).fillColor(INK)
-      .text(formatUsd(data.amountUsd), totalX + 135, summaryY + 34, { width: 95, align: "right" });
+    if (data.currency === "usd" && data.amountUsd !== undefined) {
+      document.font("Helvetica").fontSize(9).fillColor(MUTED)
+        .text("Charged by Stripe (USD)", totalX, summaryY + 35, { width: 135 });
+      document.font("Helvetica-Bold").fontSize(10).fillColor(INK)
+        .text(formatUsd(data.amountUsd), totalX + 135, summaryY + 34, { width: 95, align: "right" });
+    } else {
+      document.font("Helvetica").fontSize(9).fillColor(MUTED)
+        .text(`Charged via ${data.method} (BDT)`, totalX, summaryY + 35, { width: 145 });
+      document.font("Helvetica-Bold").fontSize(10).fillColor(INK)
+        .text(formatBdt(data.amountBdt), totalX + 145, summaryY + 34, { width: 85, align: "right" });
+    }
 
     // footer-এ receipt authenticity note রাখা হয়।
     document.moveTo(PAGE_MARGIN, 744).lineTo(PAGE_MARGIN + width, 744)

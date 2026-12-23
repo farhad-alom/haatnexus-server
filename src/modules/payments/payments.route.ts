@@ -1,4 +1,4 @@
-import { Router } from "express";
+import express, { Router } from "express";
 import { verifyToken } from "../../middlewares/auth.js";
 import { onlyAdmin, onlySeller } from "../../middlewares/roles.js";
 import {
@@ -10,13 +10,24 @@ import {
   handlePaymentCallback,
   handleRefundPayment,
   handleDownloadPaymentReceipt,
+  handleSslcommerzSuccess,
+  handleSslcommerzFail,
+  handleSslcommerzCancel,
+  handleSslcommerzIpn,
 } from "./payments.controller.js";
 
-// buyer, seller, admin এবং Stripe callback route তৈরি করা হয়।
+// buyer, seller, admin এবং Stripe/SSLCommerz callback route তৈরি করা হয়।
 const router = Router();
+const sslcommerzParser = express.urlencoded({ extended: false });
 
 // Stripe browser callback-এ session server-side যাচাই হয়।
 router.get("/callback", handlePaymentCallback);
+
+// SSLCommerz public callback ও IPN route-এ form-urlencoded body parse করা হয়।
+router.post("/sslcommerz/success", sslcommerzParser, handleSslcommerzSuccess);
+router.post("/sslcommerz/fail", sslcommerzParser, handleSslcommerzFail);
+router.post("/sslcommerz/cancel", sslcommerzParser, handleSslcommerzCancel);
+router.post("/sslcommerz/ipn", sslcommerzParser, handleSslcommerzIpn);
 
 // buyer নিজের order-এর checkout ও payments ব্যবহার করে।
 router.get("/quote", verifyToken, handleGetCheckoutQuote);

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
 import type Stripe from "stripe";
@@ -6,8 +7,13 @@ import { getOrderById } from "../orders/orders.service.js";
 import { sendResponse } from "../../utils/sendResponse.js";
 import { sendEmail } from "../../utils/sendEmail.js";
 import { usersCollection } from "../users/users.model.js";
-import type { PaymentDocument, PaymentGatewayResponse } from "./payments.model.js";
+import type {
+  PaymentDocument,
+  PaymentGatewayResponse,
+  PaymentMethod,
+} from "./payments.model.js";
 import {
+  findPaymentByTransactionId,
   findPaymentForSession,
   confirmOrderForPayment,
   getCheckoutQuoteSource,
@@ -23,9 +29,14 @@ import {
   markPaymentRefunded,
   markPaymentRefundRequired,
   markListingSold,
+  markSslcommerzPaymentPaid,
+  markSslcommerzPaymentRefunded,
+  markSslcommerzPaymentRiskFlag,
   prepareCheckout,
   reactivateListing,
   saveCheckoutSession,
+  saveSslcommerzRefundPending,
+  saveSslcommerzSession,
 } from "./payments.service.js";
 import { createPaymentReceiptPdf } from "./payments.receipt.js";
 import {
@@ -36,6 +47,15 @@ import {
   refundStripePayment,
   retrieveCheckoutSession,
 } from "./stripe.gateway.js";
+import {
+  createSslcommerzSession,
+  getSslcommerzChargeAmount,
+  getSslcommerzRefundStatus,
+  querySslcommerzByTranId,
+  refundSslcommerzPayment,
+  validateSslcommerzTransaction,
+  type SslcommerzValidationResult,
+} from "./sslcommerz.gateway.js";
 
 // body object কি না যাচাই করা হয়।
 function getBody(body: unknown): Record<string, unknown> | null {
@@ -140,6 +160,30 @@ function isSessionValid(
   );
 }
 
+// SSLCommerz validation response-এ status, tran_id, currency_type এবং numeric amount মেলানো হয়।
+function isSslcommerzValidationValid(
+  result: SslcommerzValidationResult,
+  payment: PaymentDocument,
+): boolean {
+  const status = String(result.status || "").toUpperCase();
+  const currencyType = String(result.currency_type || "").toUpperCase();
+  const validatedAmount = Number(result.amount);
+  const validatedMinor = Math.round(validatedAmount * 100);
+
+  return (
+    (status === "VALID" || status === "VALIDATED") &&
+    result.tran_id === payment.transactionId &&
+    currencyType === "BDT" &&
+    Number.isFinite(validatedAmount) &&
+    validatedMinor === payment.chargeAmountMinor
+  );
+}
+
+// SSLCommerz risk_level 1 কি না যাচাই করা হয়।
+function isSslcommerzHighRisk(result: SslcommerzValidationResult): boolean {
+  return Number(result.risk_level) === 1;
+}
+
 // Stripe refund গ্রহণের পর payment ও order-এ refund status লেখা হয়।
 async function refundPaidSession(
   payment: PaymentDocument,
@@ -155,17 +199,217 @@ async function refundPaidSession(
   await markPaymentRefunded(payment._id, refund.id, refund.status || "pending");
 }
 
-// logged-in buyer-এর database order দিয়ে Stripe checkout শুরু করা হয়।
+// SSLCommerz auto-refund প্রয়োজন হলে চেষ্টা করে; confirm হলেই refunded করা হয়।
+async function autoRefundSslcommerz(
+  payment: PaymentDocument,
+  bankTranId: string,
+  orderMode: "always" | "if-unpaid",
+) {
+  const refeId = `RF${randomBytes(10).toString("hex").toUpperCase()}`;
+  const refundResult = await refundSslcommerzPayment(
+    bankTranId,
+    payment.amount,
+    "Automatic refund: order could not be fulfilled",
+    refeId,
+  );
+  const refundStatus = String(refundResult.status || "").toLowerCase();
+  const refundRefId = refundResult.refund_ref_id || refeId;
+
+  if (
+    refundResult.APIConnect === "DONE" &&
+    (refundStatus === "success" || refundStatus === "refunded")
+  ) {
+    await markOrderRefunded(payment.orderId, orderMode === "if-unpaid");
+    await markSslcommerzPaymentRefunded(payment._id, refundRefId, refundStatus);
+  } else {
+    await saveSslcommerzRefundPending(
+      payment._id,
+      refundRefId,
+      refundStatus || "processing",
+    );
+  }
+}
+
+// Stripe ও SSLCommerz দুটোর paid order fulfill, notification ও email পাঠানোর shared helper।
+async function fulfillPaidOrder(
+  payment: PaymentDocument,
+  triggerAutoRefund: (orderMode: "always" | "if-unpaid") => Promise<void>,
+): Promise<"success" | "order-no-longer-payable" | "order-not-found" | "listing-already-sold"> {
+  const orderConfirmed = await confirmOrderForPayment(
+    payment.orderId,
+    payment.amount,
+  );
+  if (!orderConfirmed) {
+    await triggerAutoRefund("if-unpaid");
+    return "order-no-longer-payable";
+  }
+
+  const paidOrder = await getOrderById(payment.orderId.toString());
+  if (!paidOrder) {
+    await triggerAutoRefund("if-unpaid");
+    return "order-not-found";
+  }
+
+  const listingStatus = await markListingSold(
+    paidOrder.listingId,
+    paidOrder._id,
+  );
+  if (listingStatus === "unavailable") {
+    await triggerAutoRefund("always");
+    return "listing-already-sold";
+  }
+
+  const newlyFulfilled = await markPaymentFulfilled(payment._id);
+  if (newlyFulfilled) {
+    const gatewayName = payment.method === "sslcommerz" ? "SSLCommerz" : "Stripe";
+    const chargeLine =
+      payment.currency === "usd"
+        ? `<p>Amount charged by ${gatewayName}: USD ${(payment.chargeAmountMinor / 100).toFixed(2)}</p>`
+        : `<p>Amount charged via ${gatewayName}: BDT ${(payment.chargeAmountMinor / 100).toFixed(2)}</p>`;
+
+    await createNotification(
+      paidOrder.buyerId,
+      `Payment successful for "${paidOrder.listingSnapshot.title}"`,
+      `/dashboard/user/orders/${paidOrder._id.toString()}`,
+    );
+    await createNotification(
+      paidOrder.sellerId,
+      `New order placed for "${paidOrder.listingSnapshot.title}"`,
+      `/dashboard/seller/sales`,
+    );
+
+    // payment-এর পরে buyer-কে gateway ও currency সহ email পাঠানো হয়।
+    try {
+      const buyer = await usersCollection.findOne(
+        { _id: paidOrder.buyerId },
+        { projection: { email: 1 } },
+      );
+      if (buyer?.email) {
+        await sendEmail(
+          buyer.email,
+          "Your HaatNexus payment was successful",
+          `<p>Your HaatNexus payment was successful via ${gatewayName}.</p><p>Order amount: BDT ${paidOrder.amount.toFixed(2)}</p>${chargeLine}<p>Transaction: ${payment.transactionId}</p>`,
+        );
+      }
+    } catch {
+      console.error("Buyer payment email could not be prepared");
+    }
+
+    // seller-কে নতুন paid order-এর সংক্ষিপ্ত তথ্য পাঠানো হয়।
+    try {
+      const seller = await usersCollection.findOne(
+        { _id: paidOrder.sellerId },
+        { projection: { email: 1 } },
+      );
+      if (seller?.email) {
+        await sendEmail(
+          seller.email,
+          "You received a new HaatNexus order",
+          `<p>A new paid order was placed on HaatNexus via ${gatewayName}.</p><p>Order amount: BDT ${paidOrder.amount.toFixed(2)}</p>${chargeLine}<p>Order: ${paidOrder._id.toString()}</p>`,
+        );
+      }
+    } catch {
+      console.error("Seller order email could not be prepared");
+    }
+  }
+
+  return "success";
+}
+
+// existing pending Stripe session safely বন্ধ করা হয়; expire না হলে error ফেরত দেয়।
+async function closePendingStripePayment(
+  payment: PaymentDocument,
+): Promise<{ kind: "closed" } | { kind: "already-paid" } | { kind: "error"; message: string }> {
+  const sessionId = payment.gatewayResponse.stripeSessionId;
+  if (!sessionId) {
+    await markPaymentFailed(payment._id, payment.gatewayResponse);
+    return { kind: "closed" };
+  }
+
+  let currentSession: Stripe.Checkout.Session;
+  try {
+    currentSession = await retrieveCheckoutSession(sessionId);
+  } catch {
+    return {
+      kind: "error",
+      message: "Could not verify the previous Stripe session. Please try again.",
+    };
+  }
+
+  if (currentSession.payment_status === "paid") {
+    return { kind: "already-paid" };
+  }
+
+  if (currentSession.status === "open") {
+    try {
+      const expired = await expireCheckoutSession(sessionId);
+      if (expired.payment_status === "paid") {
+        return { kind: "already-paid" };
+      }
+      if (expired.status === "open") {
+        return {
+          kind: "error",
+          message: "Previous Stripe checkout session could not be expired.",
+        };
+      }
+    } catch {
+      return {
+        kind: "error",
+        message: "Previous Stripe checkout session could not be expired.",
+      };
+    }
+  }
+
+  await markPaymentFailed(payment._id, {
+    stripeSessionId: currentSession.id,
+  });
+  return { kind: "closed" };
+}
+
+// existing pending SSLCommerz payment query করে paid না হলে failed করা হয়।
+async function closePendingSslcommerzPayment(
+  payment: PaymentDocument,
+): Promise<{ kind: "closed" } | { kind: "already-paid" } | { kind: "error"; message: string }> {
+  try {
+    const queryResult = await querySslcommerzByTranId(payment.transactionId);
+    const elements = Array.isArray(queryResult.element)
+      ? queryResult.element
+      : [];
+    const hasPaid = elements.some((item) => {
+      const status = String(item.status || "").toUpperCase();
+      return status === "VALID" || status === "VALIDATED";
+    });
+    if (hasPaid) {
+      return { kind: "already-paid" };
+    }
+  } catch {
+    return {
+      kind: "error",
+      message: "Could not verify the previous SSLCommerz payment. Please try again.",
+    };
+  }
+
+  await markPaymentFailed(payment._id, payment.gatewayResponse);
+  return { kind: "closed" };
+}
+
+// logged-in buyer-এর database order দিয়ে Stripe বা SSLCommerz checkout শুরু করা হয়।
 export async function handleCreateCheckout(req: Request, res: Response) {
   const body = getBody(req.body);
   if (
     !body ||
-    Object.keys(body).some((key) => key !== "orderId") ||
+    Object.keys(body).some((key) => key !== "orderId" && key !== "method") ||
     typeof body.orderId !== "string" ||
     !ObjectId.isValid(body.orderId)
   ) {
     return sendResponse(res, 400, false, "A valid orderId is required");
   }
+
+  const rawMethod = body.method === undefined ? "stripe" : body.method;
+  if (rawMethod !== "stripe" && rawMethod !== "sslcommerz") {
+    return sendResponse(res, 400, false, "Invalid payment method");
+  }
+  const method: PaymentMethod = rawMethod;
 
   try {
     const order = await getOrderById(body.orderId);
@@ -176,26 +420,136 @@ export async function handleCreateCheckout(req: Request, res: Response) {
       return sendResponse(res, 403, false, "Forbidden: This order belongs to another buyer");
     }
 
-    let charge: ReturnType<typeof getStripeChargeAmount>;
+    let charge: { currency: "usd" | "bdt"; amountMinor: number };
     try {
-      charge = getStripeChargeAmount(order.amount);
+      charge =
+        method === "sslcommerz"
+          ? getSslcommerzChargeAmount(order.amount)
+          : getStripeChargeAmount(order.amount);
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Invalid payment configuration";
-      return sendResponse(res, 500, false, message);
+      const status = method === "sslcommerz" ? 400 : 500;
+      return sendResponse(res, status, false, message);
     }
+
     let preparation = await prepareCheckout(
       body.orderId,
       req.user!.id,
       order.amount,
       charge.currency,
       charge.amountMinor,
+      method,
     );
     if (preparation.kind !== "ready") {
       return sendCheckoutPreparationError(res, preparation.kind);
     }
 
     let payment = preparation.payment;
+    const existingMethod: PaymentMethod = payment.method || "stripe";
+
+    // অন্য gateway-এর pending payment থাকলে নিরাপদভাবে বন্ধ করে নতুন payment তৈরি করা হয়।
+    if (existingMethod !== method) {
+      const closed =
+        existingMethod === "stripe"
+          ? await closePendingStripePayment(payment)
+          : await closePendingSslcommerzPayment(payment);
+      if (closed.kind === "already-paid") {
+        return sendResponse(
+          res,
+          409,
+          false,
+          "Payment is complete and its confirmation is processing",
+        );
+      }
+      if (closed.kind === "error") {
+        return sendResponse(res, 409, false, closed.message);
+      }
+
+      preparation = await prepareCheckout(
+        body.orderId,
+        req.user!.id,
+        order.amount,
+        charge.currency,
+        charge.amountMinor,
+        method,
+      );
+      if (preparation.kind !== "ready") {
+        return sendCheckoutPreparationError(res, preparation.kind);
+      }
+      payment = preparation.payment;
+    }
+
+    if (method === "sslcommerz") {
+      // আগে থেকে pending SSLCommerz payment থাকলে পুরনোটি বন্ধ করে নতুন tran_id নেওয়া হয়।
+      if (payment.gatewayResponse.sslcommerzSessionKey) {
+        const closed = await closePendingSslcommerzPayment(payment);
+        if (closed.kind === "already-paid") {
+          return sendResponse(
+            res,
+            409,
+            false,
+            "Payment is complete and its confirmation is processing",
+          );
+        }
+        if (closed.kind === "error") {
+          return sendResponse(res, 409, false, closed.message);
+        }
+
+        preparation = await prepareCheckout(
+          body.orderId,
+          req.user!.id,
+          order.amount,
+          charge.currency,
+          charge.amountMinor,
+          "sslcommerz",
+        );
+        if (preparation.kind !== "ready") {
+          return sendCheckoutPreparationError(res, preparation.kind);
+        }
+        payment = preparation.payment;
+      }
+
+      const buyer = await usersCollection.findOne(
+        { _id: order.buyerId },
+        { projection: { name: 1, email: 1 } },
+      );
+
+      let sslSession: { gatewayPageUrl: string; sessionKey: string };
+      try {
+        sslSession = await createSslcommerzSession(payment, preparation.order, {
+          name: order.shippingAddress.name || buyer?.name || "Buyer",
+          email: buyer?.email || "customer@haatnexus.com",
+          phone: order.shippingAddress.phone,
+          address: order.shippingAddress.address,
+          city: order.shippingAddress.city,
+        });
+      } catch (error) {
+        await markPaymentFailed(payment._id, payment.gatewayResponse);
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Could not start SSLCommerz checkout";
+        console.error("SSLCommerz session creation failed");
+        return sendResponse(res, 502, false, message);
+      }
+
+      const saved = await saveSslcommerzSession(payment._id, sslSession.sessionKey);
+      if (!saved) {
+        return sendResponse(res, 409, false, "Payment is no longer pending");
+      }
+
+      return sendResponse(res, 201, true, "SSLCommerz checkout session created", {
+        url: sslSession.gatewayPageUrl,
+        orderId: order._id,
+        transactionId: payment.transactionId,
+        method: "sslcommerz",
+        currency: "bdt",
+        amountMinor: payment.chargeAmountMinor,
+      });
+    }
+
+    // Stripe checkout session reuse / create
     if (payment.gatewayResponse.stripeSessionId) {
       const currentSession = await retrieveCheckoutSession(
         payment.gatewayResponse.stripeSessionId,
@@ -209,6 +563,7 @@ export async function handleCreateCheckout(req: Request, res: Response) {
           url: currentSession.url,
           orderId: order._id,
           transactionId: payment.transactionId,
+          method: "stripe",
           currency: payment.currency,
           amountMinor: payment.chargeAmountMinor,
         });
@@ -232,6 +587,7 @@ export async function handleCreateCheckout(req: Request, res: Response) {
         order.amount,
         charge.currency,
         charge.amountMinor,
+        "stripe",
       );
       if (preparation.kind !== "ready") {
         return sendCheckoutPreparationError(res, preparation.kind);
@@ -262,6 +618,7 @@ export async function handleCreateCheckout(req: Request, res: Response) {
       url: session.url,
       orderId: order._id,
       transactionId: payment.transactionId,
+      method: "stripe",
       currency: payment.currency,
       amountMinor: payment.chargeAmountMinor,
     });
@@ -416,89 +773,16 @@ export async function handlePaymentCallback(req: Request, res: Response) {
       }
     }
 
-    const orderConfirmed = await confirmOrderForPayment(
-      payment.orderId,
-      payment.amount,
+    const fulfillment = await fulfillPaidOrder(payment, (orderMode) =>
+      refundPaidSession(payment!, paymentIntentId, orderMode),
     );
-    if (!orderConfirmed) {
-      await refundPaidSession(payment, paymentIntentId, "if-unpaid");
+    if (fulfillment !== "success") {
       return redirectToCheckoutResult(
         res,
         payment.orderId.toString(),
         "cancel",
-        "order-no-longer-payable",
+        fulfillment,
       );
-    }
-
-    const paidOrder = await getOrderById(payment.orderId.toString());
-    if (!paidOrder) {
-      await refundPaidSession(payment, paymentIntentId, "if-unpaid");
-      return redirectToCheckoutResult(
-        res,
-        payment.orderId.toString(),
-        "cancel",
-        "order-not-found",
-      );
-    }
-
-    const listingStatus = await markListingSold(
-      paidOrder.listingId,
-      paidOrder._id,
-    );
-    if (listingStatus === "unavailable") {
-      await refundPaidSession(payment, paymentIntentId, "always");
-      return redirectToCheckoutResult(
-        res,
-        payment.orderId.toString(),
-        "cancel",
-        "listing-already-sold",
-      );
-    }
-
-    const newlyFulfilled = await markPaymentFulfilled(payment._id);
-    if (newlyFulfilled) {
-      await createNotification(
-        paidOrder.buyerId,
-        `Payment successful for "${paidOrder.listingSnapshot.title}"`,
-        `/dashboard/user/orders/${paidOrder._id.toString()}`,
-      );
-      await createNotification(
-        paidOrder.sellerId,
-        `New order placed for "${paidOrder.listingSnapshot.title}"`,
-        `/dashboard/seller/sales`,
-      );
-      // payment-এর পরে buyer-কে receipt তথ্যসহ email পাঠানো হয়।
-      try {
-        const buyer = await usersCollection.findOne(
-          { _id: paidOrder.buyerId },
-          { projection: { email: 1 } },
-        );
-        if (buyer?.email) {
-          await sendEmail(
-            buyer.email,
-            "Your HaatNexus payment was successful",
-            `<p>Your HaatNexus payment was successful.</p><p>Order amount: BDT ${paidOrder.amount.toFixed(2)}</p><p>Amount charged by Stripe: USD ${(payment.chargeAmountMinor / 100).toFixed(2)}</p><p>Transaction: ${payment.transactionId}</p>`,
-          );
-        }
-      } catch {
-        console.error("Buyer payment email could not be prepared");
-      }
-      // seller-কে নতুন paid order-এর সংক্ষিপ্ত তথ্য পাঠানো হয়।
-      try {
-        const seller = await usersCollection.findOne(
-          { _id: paidOrder.sellerId },
-          { projection: { email: 1 } },
-        );
-        if (seller?.email) {
-          await sendEmail(
-            seller.email,
-            "You received a new HaatNexus order",
-            `<p>A new paid order was placed on HaatNexus.</p><p>Order amount: BDT ${paidOrder.amount.toFixed(2)}</p><p>Amount charged by Stripe: USD ${(payment.chargeAmountMinor / 100).toFixed(2)}</p><p>Order: ${paidOrder._id.toString()}</p>`,
-          );
-        }
-      } catch {
-        console.error("Seller order email could not be prepared");
-      }
     }
     return redirectToCheckoutResult(
       res,
@@ -509,6 +793,270 @@ export async function handlePaymentCallback(req: Request, res: Response) {
     console.error("Stripe payment callback processing failed");
     return sendResponse(res, 502, false, "Could not verify or process Stripe payment");
   }
+}
+
+// SSLCommerz success ও IPN দুটির জন্য shared server-side validation ও fulfillment লজিক।
+async function processSslcommerzValidatedCallback(
+  body: Record<string, unknown>,
+): Promise<{ result: "success" | "cancel"; orderId: string | null; reason?: string }> {
+  const tranId = typeof body.tran_id === "string" ? body.tran_id.trim() : "";
+  const valId = typeof body.val_id === "string" ? body.val_id.trim() : "";
+
+  if (!tranId || !valId) {
+    return { result: "cancel", orderId: null, reason: "invalid-callback" };
+  }
+
+  let payment = await findPaymentByTransactionId(tranId);
+  if (!payment || payment.method !== "sslcommerz") {
+    return { result: "cancel", orderId: null, reason: "payment-not-found" };
+  }
+
+  if (payment.status === "refunded") {
+    return {
+      result: "cancel",
+      orderId: payment.orderId.toString(),
+      reason: "refunded",
+    };
+  }
+  if (
+    payment.status === "paid" &&
+    payment.gatewayResponse.fulfillmentStatus === "complete" &&
+    !payment.gatewayResponse.refundRequired
+  ) {
+    return { result: "success", orderId: payment.orderId.toString() };
+  }
+
+  const validation = await validateSslcommerzTransaction(valId);
+  const bankTranId =
+    typeof validation.bank_tran_id === "string" ? validation.bank_tran_id : "";
+
+  if (!isSslcommerzValidationValid(validation, payment)) {
+    return {
+      result: "cancel",
+      orderId: payment.orderId.toString(),
+      reason: "payment-verification-failed",
+    };
+  }
+
+  // risk_level 1 হলে order auto-confirm না করে manual review-এর জন্য রাখা হয়।
+  if (isSslcommerzHighRisk(validation)) {
+    await markSslcommerzPaymentRiskFlag(payment._id, valId, bankTranId, 1);
+    return {
+      result: "cancel",
+      orderId: payment.orderId.toString(),
+      reason: "manual-review",
+    };
+  }
+
+  if (
+    payment.status !== "pending" &&
+    !(
+      payment.status === "paid" &&
+      payment.gatewayResponse.fulfillmentStatus === "processing"
+    )
+  ) {
+    if (bankTranId) {
+      await autoRefundSslcommerz(
+        payment,
+        bankTranId,
+        payment.gatewayResponse.refundOrderMode || "if-unpaid",
+      );
+    }
+    return {
+      result: "cancel",
+      orderId: payment.orderId.toString(),
+      reason: "payment-already-closed",
+    };
+  }
+
+  if (payment.status === "pending") {
+    const paidResult = await markSslcommerzPaymentPaid(
+      payment._id,
+      valId,
+      bankTranId,
+    );
+    if (paidResult === "duplicate-paid") {
+      if (bankTranId) {
+        await autoRefundSslcommerz(payment, bankTranId, "if-unpaid");
+      }
+      return {
+        result: "cancel",
+        orderId: payment.orderId.toString(),
+        reason: "duplicate-payment",
+      };
+    }
+    if (paidResult === "not-pending") {
+      const currentPayment = await findPaymentByTransactionId(tranId);
+      if (
+        currentPayment?.status === "paid" &&
+        currentPayment.gatewayResponse.fulfillmentStatus === "complete" &&
+        !currentPayment.gatewayResponse.refundRequired
+      ) {
+        return { result: "success", orderId: payment.orderId.toString() };
+      }
+      if (
+        currentPayment?.status === "paid" &&
+        currentPayment.gatewayResponse.fulfillmentStatus === "processing" &&
+        !currentPayment.gatewayResponse.refundRequired
+      ) {
+        payment = currentPayment;
+      } else {
+        if (bankTranId) {
+          await autoRefundSslcommerz(
+            currentPayment || payment,
+            bankTranId,
+            currentPayment?.gatewayResponse.refundOrderMode || "if-unpaid",
+          );
+        }
+        return {
+          result: "cancel",
+          orderId: payment.orderId.toString(),
+          reason: "payment-already-closed",
+        };
+      }
+    }
+  }
+
+  const fulfillment = await fulfillPaidOrder(payment, async (orderMode) => {
+    if (bankTranId) {
+      await autoRefundSslcommerz(payment!, bankTranId, orderMode);
+    }
+  });
+  if (fulfillment !== "success") {
+    return {
+      result: "cancel",
+      orderId: payment.orderId.toString(),
+      reason: fulfillment,
+    };
+  }
+
+  return { result: "success", orderId: payment.orderId.toString() };
+}
+
+// SSLCommerz success callback (POST form-urlencoded)
+export async function handleSslcommerzSuccess(req: Request, res: Response) {
+  try {
+    const body = getBody(req.body) || {};
+    const outcome = await processSslcommerzValidatedCallback(body);
+    return redirectToCheckoutResult(
+      res,
+      outcome.orderId,
+      outcome.result,
+      outcome.reason,
+    );
+  } catch {
+    console.error("SSLCommerz success callback processing failed");
+    return redirectToCheckoutResult(res, null, "cancel", "verification-error");
+  }
+}
+
+// SSLCommerz IPN callback (POST form-urlencoded)
+export async function handleSslcommerzIpn(req: Request, res: Response) {
+  try {
+    const body = getBody(req.body) || {};
+    const outcome = await processSslcommerzValidatedCallback(body);
+    return sendResponse(res, 200, true, "IPN processed", outcome);
+  } catch {
+    console.error("SSLCommerz IPN processing failed");
+    return sendResponse(res, 502, false, "Could not process SSLCommerz IPN");
+  }
+}
+
+// public fail/cancel callback কখনো অন্ধভাবে বিশ্বাস না করে আগে SSLCommerz-এ verify করা হয়।
+async function handleSslcommerzFailOrCancel(req: Request, res: Response) {
+  const body = getBody(req.body) || {};
+  const tranId = typeof body.tran_id === "string" ? body.tran_id.trim() : "";
+  if (!tranId) {
+    return redirectToCheckoutResult(res, null, "cancel", "invalid-callback");
+  }
+
+  try {
+    const payment = await findPaymentByTransactionId(tranId);
+    if (!payment || payment.method !== "sslcommerz") {
+      return redirectToCheckoutResult(res, null, "cancel", "payment-not-found");
+    }
+
+    if (payment.status === "paid") {
+      return redirectToCheckoutResult(
+        res,
+        payment.orderId.toString(),
+        "success",
+      );
+    }
+    if (payment.status === "refunded") {
+      return redirectToCheckoutResult(
+        res,
+        payment.orderId.toString(),
+        "cancel",
+        "refunded",
+      );
+    }
+    if (payment.status !== "pending") {
+      return redirectToCheckoutResult(
+        res,
+        payment.orderId.toString(),
+        "cancel",
+        "payment-incomplete",
+      );
+    }
+
+    // SSLCommerz-এর প্রকৃত transaction status যাচাই করে তবেই failed করা হয়।
+    const queryResult = await querySslcommerzByTranId(payment.transactionId);
+    const elements = Array.isArray(queryResult.element)
+      ? queryResult.element
+      : [];
+
+    const paidElement = elements.find((item) => {
+      const status = String(item.status || "").toUpperCase();
+      return status === "VALID" || status === "VALIDATED";
+    });
+    if (paidElement) {
+      if (paidElement.val_id) {
+        const outcome = await processSslcommerzValidatedCallback({
+          tran_id: payment.transactionId,
+          val_id: paidElement.val_id,
+        });
+        return redirectToCheckoutResult(
+          res,
+          outcome.orderId,
+          outcome.result,
+          outcome.reason,
+        );
+      }
+      return redirectToCheckoutResult(
+        res,
+        payment.orderId.toString(),
+        "cancel",
+        "payment-processing",
+      );
+    }
+
+    const hasPending = elements.some((item) => {
+      const status = String(item.status || "").toUpperCase();
+      return status === "PENDING" || status === "PROCESSING";
+    });
+    if (!hasPending) {
+      await markPaymentFailed(payment._id, payment.gatewayResponse);
+    }
+
+    return redirectToCheckoutResult(
+      res,
+      payment.orderId.toString(),
+      "cancel",
+      "payment-incomplete",
+    );
+  } catch {
+    console.error("SSLCommerz fail/cancel verification failed");
+    return redirectToCheckoutResult(res, null, "cancel", "verification-error");
+  }
+}
+
+export async function handleSslcommerzFail(req: Request, res: Response) {
+  return handleSslcommerzFailOrCancel(req, res);
+}
+
+export async function handleSslcommerzCancel(req: Request, res: Response) {
+  return handleSslcommerzFailOrCancel(req, res);
 }
 
 // logged-in buyer-এর payment তালিকা পাঠানো হয়।
@@ -580,7 +1128,7 @@ export async function handleDownloadPaymentReceipt(req: Request, res: Response) 
   }
 }
 
-// admin payment intent ফেরত দিয়ে payment, order ও listing update করে।
+// admin payment.method অনুযায়ী Stripe বা SSLCommerz refund করে।
 export async function handleRefundPayment(req: Request, res: Response) {
   const orderId = req.params.orderId;
   if (typeof orderId !== "string" || !ObjectId.isValid(orderId)) {
@@ -600,8 +1148,122 @@ export async function handleRefundPayment(req: Request, res: Response) {
     }
 
     const order = await getOrderById(orderId);
+    if (!order) {
+      return sendResponse(res, 409, false, "Order details are unavailable");
+    }
+
+    // SSLCommerz refund path
+    if (payment.method === "sslcommerz") {
+      const bankTranId = payment.gatewayResponse.sslcommerzBankTranId;
+      if (!bankTranId) {
+        return sendResponse(
+          res,
+          409,
+          false,
+          "SSLCommerz bank transaction reference is unavailable",
+        );
+      }
+
+      // আগে থেকে processing refund থাকলে status query করে দেখা হয়।
+      const existingRefId = payment.gatewayResponse.sslcommerzRefundRefId;
+      if (existingRefId) {
+        const statusResult = await getSslcommerzRefundStatus(existingRefId);
+        const currentStatus = String(statusResult.status || "").toLowerCase();
+        if (currentStatus === "refunded" || currentStatus === "success") {
+          await markOrderRefunded(payment.orderId, false);
+          await reactivateListing(order.listingId, payment.orderId);
+          const newlyRefunded = await markSslcommerzPaymentRefunded(
+            payment._id,
+            existingRefId,
+            currentStatus,
+          );
+          if (newlyRefunded) {
+            await createNotification(
+              order.buyerId,
+              `Payment refunded for "${order.listingSnapshot.title}"`,
+              `/dashboard/user/orders/${order._id.toString()}`,
+            );
+          }
+          return sendResponse(res, 200, true, "Payment refunded", {
+            orderId: payment.orderId,
+            refundId: existingRefId,
+            refundStatus: currentStatus,
+          });
+        }
+        if (currentStatus === "processing" || currentStatus === "initiated") {
+          return sendResponse(res, 202, true, "SSLCommerz refund is still processing", {
+            orderId: payment.orderId,
+            refundId: existingRefId,
+            refundStatus: currentStatus,
+          });
+        }
+      }
+
+      const refeId = `RF${randomBytes(10).toString("hex").toUpperCase()}`;
+      const refundResult = await refundSslcommerzPayment(
+        bankTranId,
+        payment.amount,
+        `Admin refund for order ${order._id.toString()}`,
+        refeId,
+      );
+      const refundStatus = String(refundResult.status || "").toLowerCase();
+      const refundRefId = refundResult.refund_ref_id || refeId;
+
+      if (refundResult.APIConnect !== "DONE") {
+        return sendResponse(
+          res,
+          502,
+          false,
+          refundResult.errorReason || "SSLCommerz refund request failed",
+        );
+      }
+
+      if (refundStatus === "success" || refundStatus === "refunded") {
+        await markOrderRefunded(payment.orderId, false);
+        await reactivateListing(order.listingId, payment.orderId);
+        const newlyRefunded = await markSslcommerzPaymentRefunded(
+          payment._id,
+          refundRefId,
+          refundStatus,
+        );
+        if (newlyRefunded) {
+          await createNotification(
+            order.buyerId,
+            `Payment refunded for "${order.listingSnapshot.title}"`,
+            `/dashboard/user/orders/${order._id.toString()}`,
+          );
+        }
+        return sendResponse(res, 200, true, "Payment refunded", {
+          orderId: payment.orderId,
+          refundId: refundRefId,
+          refundStatus,
+        });
+      }
+
+      if (refundStatus === "processing" || refundStatus === "initiated") {
+        await saveSslcommerzRefundPending(
+          payment._id,
+          refundRefId,
+          refundStatus,
+        );
+        return sendResponse(res, 202, true, "SSLCommerz refund is processing", {
+          orderId: payment.orderId,
+          refundId: refundRefId,
+          refundStatus,
+        });
+      }
+
+      return sendResponse(
+        res,
+        502,
+        false,
+        refundResult.errorReason || "SSLCommerz could not process this refund",
+      );
+    }
+
+    // Stripe refund path
     const paymentIntentId = payment.gatewayResponse.stripePaymentIntentId;
-    if (!order || !paymentIntentId) {
+    if (!paymentIntentId) {
       return sendResponse(res, 409, false, "Payment refund details are unavailable");
     }
 
@@ -632,6 +1294,6 @@ export async function handleRefundPayment(req: Request, res: Response) {
     });
   } catch {
     console.error("Admin payment refund failed");
-    return sendResponse(res, 502, false, "Could not refund Stripe payment");
+    return sendResponse(res, 502, false, "Could not refund payment");
   }
 }

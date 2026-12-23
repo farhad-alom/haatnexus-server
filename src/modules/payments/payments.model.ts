@@ -3,14 +3,21 @@ import { db } from "../../config/db.js";
 import type { OrderDocument } from "../orders/orders.model.js";
 
 export type PaymentStatus = "pending" | "paid" | "failed" | "refunded";
-export type PaymentCurrency = "usd";
+export type PaymentCurrency = "usd" | "bdt";
+export type PaymentMethod = "stripe" | "sslcommerz";
 
-// Stripe-এর প্রয়োজনীয় ছোট reference-গুলো রাখা হয়।
+// Stripe ও SSLCommerz-এর প্রয়োজনীয় ছোট reference-গুলো রাখা হয়।
 export interface PaymentGatewayResponse {
   stripeSessionId?: string;
   stripePaymentIntentId?: string;
   stripeRefundId?: string;
   stripeRefundStatus?: string;
+  sslcommerzSessionKey?: string;
+  sslcommerzValId?: string;
+  sslcommerzBankTranId?: string;
+  sslcommerzRefundRefId?: string;
+  sslcommerzRefundStatus?: string;
+  sslcommerzRiskLevel?: number;
   refundRequired?: boolean;
   refundOrderMode?: "always" | "if-unpaid";
   fulfillmentStatus?: "processing" | "complete";
@@ -24,7 +31,7 @@ export interface PaymentDocument {
   amount: number;
   currency: PaymentCurrency;
   chargeAmountMinor: number;
-  method: "stripe";
+  method: PaymentMethod;
   status: PaymentStatus;
   gatewayResponse: PaymentGatewayResponse;
   createdAt: Date;
@@ -50,7 +57,8 @@ export interface PaymentReceiptData {
   transactionId: string;
   date: Date;
   amountBdt: number;
-  amountUsd: number;
+  currency: PaymentCurrency;
+  amountUsd?: number;
   method: string;
   status: "paid";
   orderId: string;
