@@ -4,7 +4,7 @@ Backend REST API for **HaatNexus**, a community buy & sell marketplace for pre-o
 
 ## Purpose
 
-Handles authentication verification (BetterAuth JWKS/JWT), role-based authorization (`user`, `seller`, `admin`), listings, categories, seller applications, orders, Stripe payments (BDT stored in DB, USD charged on Stripe), PDF receipts, reviews, wishlists, notifications, analytics aggregations, ImgBB image uploads, Gmail email notifications, and the **HaatNexus Assistant** (Google Gemini).
+Handles authentication verification (BetterAuth JWKS/JWT), role-based authorization (`user`, `seller`, `admin`), listings, categories, seller applications, orders, dual payment gateways (Stripe in USD via `BDT_TO_USD_RATE` and SSLCommerz in BDT), PDF receipts, reviews, wishlists, notifications, analytics aggregations, ImgBB image uploads, Gmail email notifications, and the **HaatNexus Assistant** (Google Gemini).
 
 ## Live URL
 
@@ -19,8 +19,9 @@ Handles authentication verification (BetterAuth JWKS/JWT), role-based authorizat
 - Seller application workflow (apply, approve, reject, suspend)
 - Listings CRUD with soft delete, moderation (`pending` → `active`/`rejected`), public search/filter/sort/pagination, and automatic per-category featured picks with admin pin/unpin
 - Orders lifecycle (`pending` → `confirmed` → `shipped` → `delivered` / `cancelled` / `refunded`) with status history
-- Stripe Checkout & server-side callback verification, BDT→USD conversion (`BDT_TO_USD_RATE`), idempotent payment handling, duplicate protection, and admin refunds
-- A4 PDF payment receipts (`GET /api/payments/:orderId/receipt`)
+- Dual payment gateways: **Stripe (USD)** with BDT→USD conversion (`BDT_TO_USD_RATE`) and **SSLCommerz (BDT)** with v4 session creation, server-side validation & IPN (`POST /api/payments/sslcommerz/*`), verified fail/cancel checks, safe gateway switching, idempotent fulfillment, and duplicate protection
+- Admin risk review (`PATCH /api/payments/:orderId/resolve-risk` for `risk_level=1` SSLCommerz holds with re-validation and atomic double-click locks) and gateway-aware refunds (including SSLCommerz `"processing"` status checks)
+- A4 PDF payment receipts (`GET /api/payments/:orderId/receipt`) showing the actual gateway and currency (Stripe USD or SSLCommerz BDT)
 - Reviews (1 per delivered order, seller average rating aggregation, latest testimonials)
 - Wishlist and in-app notifications + optional Gmail SMTP notifications
 - Analytics aggregation pipelines for user, seller, and admin dashboards
@@ -29,7 +30,7 @@ Handles authentication verification (BetterAuth JWKS/JWT), role-based authorizat
 
 ## Test Credentials
 
-Replace these placeholders with the test accounts created in your deployed database:
+> **Note:** enter the email and password exactly as shown in the table.
 
 | Role | Email | Password |
 |------|-------|----------|
@@ -69,6 +70,9 @@ Copy `.env.example` to `.env` and fill in values (never commit `.env`):
 - `STRIPE_SECRET_KEY`
 - `STRIPE_CURRENCY`
 - `BDT_TO_USD_RATE`
+- `SSLCOMMERZ_STORE_ID`
+- `SSLCOMMERZ_STORE_PASSWORD`
+- `SSLCOMMERZ_IS_LIVE`
 - `GEMINI_API_KEY`
 - `GMAIL_USER`
 - `GMAIL_APP_PASSWORD`
