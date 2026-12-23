@@ -18,6 +18,7 @@ export interface PaymentGatewayResponse {
   sslcommerzRefundRefId?: string;
   sslcommerzRefundStatus?: string;
   sslcommerzRiskLevel?: number;
+  riskActionLock?: "approve" | "refund";
   refundRequired?: boolean;
   refundOrderMode?: "always" | "if-unpaid";
   fulfillmentStatus?: "processing" | "complete";

@@ -13,6 +13,7 @@ import type {
   PaymentMethod,
 } from "./payments.model.js";
 import {
+  acquireRiskActionLock,
   findPaymentByTransactionId,
   findPaymentForSession,
   confirmOrderForPayment,
@@ -22,6 +23,7 @@ import {
   getPaymentReceiptData,
   getPaymentsByBuyer,
   getPaymentsBySeller,
+  getRiskFlaggedPaymentByOrder,
   markOrderRefunded,
   markPaymentFailed,
   markPaymentFulfilled,
@@ -34,6 +36,7 @@ import {
   markSslcommerzPaymentRiskFlag,
   prepareCheckout,
   reactivateListing,
+  releaseRiskActionLock,
   saveCheckoutSession,
   saveSslcommerzRefundPending,
   saveSslcommerzSession,
@@ -446,6 +449,17 @@ export async function handleCreateCheckout(req: Request, res: Response) {
     }
 
     let payment = preparation.payment;
+
+    // risk_level=1 এর কারণে payment manual review-তে থাকলে buyer আর নতুন payment শুরু করতে পারবে না।
+    if (payment.gatewayResponse.sslcommerzRiskLevel === 1) {
+      return sendResponse(
+        res,
+        409,
+        false,
+        "This order has a payment under manual security review and cannot be retried",
+      );
+    }
+
     const existingMethod: PaymentMethod = payment.method || "stripe";
 
     // অন্য gateway-এর pending payment থাকলে নিরাপদভাবে বন্ধ করে নতুন payment তৈরি করা হয়।
@@ -999,6 +1013,14 @@ async function handleSslcommerzFailOrCancel(req: Request, res: Response) {
         "payment-incomplete",
       );
     }
+    if (payment.gatewayResponse.sslcommerzRiskLevel === 1) {
+      return redirectToCheckoutResult(
+        res,
+        payment.orderId.toString(),
+        "cancel",
+        "manual-review",
+      );
+    }
 
     // SSLCommerz-এর প্রকৃত transaction status যাচাই করে তবেই failed করা হয়।
     const queryResult = await querySslcommerzByTranId(payment.transactionId);
@@ -1295,5 +1317,284 @@ export async function handleRefundPayment(req: Request, res: Response) {
   } catch {
     console.error("Admin payment refund failed");
     return sendResponse(res, 502, false, "Could not refund payment");
+  }
+}
+
+// admin risk_level=1 হিসেবে আটকে থাকা SSLCommerz পেমেন্ট approve বা refund করে।
+export async function handleResolveRiskPayment(req: Request, res: Response) {
+  const orderId = req.params.orderId;
+  if (typeof orderId !== "string" || !ObjectId.isValid(orderId)) {
+    return sendResponse(res, 400, false, "Invalid order id");
+  }
+
+  const body = getBody(req.body);
+  if (
+    !body ||
+    Object.keys(body).some((key) => key !== "action") ||
+    (body.action !== "approve" && body.action !== "refund")
+  ) {
+    return sendResponse(res, 400, false, "Action must be approve or refund");
+  }
+  const action = body.action;
+
+  try {
+    const existing = await getRiskFlaggedPaymentByOrder(orderId);
+    if (!existing) {
+      return sendResponse(
+        res,
+        404,
+        false,
+        "No risk-flagged pending payment found for this order",
+      );
+    }
+
+    const lockedPayment = await acquireRiskActionLock(existing._id, action);
+    if (!lockedPayment) {
+      return sendResponse(
+        res,
+        409,
+        false,
+        "This risk-flagged payment is already being processed",
+      );
+    }
+
+    try {
+      const order = await getOrderById(orderId);
+      if (!order) {
+        await releaseRiskActionLock(lockedPayment._id);
+        return sendResponse(res, 404, false, "Order not found");
+      }
+
+      const existingRefId = lockedPayment.gatewayResponse.sslcommerzRefundRefId;
+      const existingRefundStatus = String(
+        lockedPayment.gatewayResponse.sslcommerzRefundStatus || "",
+      ).toLowerCase();
+
+      // refund ইতিমধ্যে শুরু/processing হয়ে থাকলে approve বন্ধ রেখে শুধু refund status চেক করা হয়।
+      if (
+        existingRefId ||
+        existingRefundStatus === "processing" ||
+        existingRefundStatus === "initiated"
+      ) {
+        if (action === "approve") {
+          await releaseRiskActionLock(lockedPayment._id);
+          return sendResponse(
+            res,
+            409,
+            false,
+            "Refund is already processing for this payment; approval is blocked",
+          );
+        }
+
+        if (!existingRefId) {
+          await releaseRiskActionLock(lockedPayment._id);
+          return sendResponse(
+            res,
+            409,
+            false,
+            "SSLCommerz refund reference is unavailable",
+          );
+        }
+
+        const statusResult = await getSslcommerzRefundStatus(existingRefId);
+        const currentStatus = String(statusResult.status || "").toLowerCase();
+        if (currentStatus === "refunded" || currentStatus === "success") {
+          await markOrderRefunded(lockedPayment.orderId, false);
+          await markSslcommerzPaymentRefunded(
+            lockedPayment._id,
+            existingRefId,
+            currentStatus,
+          );
+          await createNotification(
+            order.buyerId,
+            `Payment refunded for "${order.listingSnapshot.title}"`,
+            `/dashboard/user/orders/${order._id.toString()}`,
+          );
+          return sendResponse(res, 200, true, "Payment refunded", {
+            orderId: lockedPayment.orderId,
+            refundId: existingRefId,
+            refundStatus: currentStatus,
+          });
+        }
+        if (currentStatus === "processing" || currentStatus === "initiated") {
+          await releaseRiskActionLock(lockedPayment._id);
+          return sendResponse(
+            res,
+            202,
+            true,
+            "SSLCommerz refund is still processing",
+            {
+              orderId: lockedPayment.orderId,
+              refundId: existingRefId,
+              refundStatus: currentStatus,
+            },
+          );
+        }
+
+        await releaseRiskActionLock(lockedPayment._id);
+        return sendResponse(
+          res,
+          502,
+          false,
+          statusResult.errorReason || "Could not verify SSLCommerz refund status",
+        );
+      }
+
+      if (action === "approve") {
+        const valId = lockedPayment.gatewayResponse.sslcommerzValId;
+        if (!valId) {
+          await releaseRiskActionLock(lockedPayment._id);
+          return sendResponse(
+            res,
+            409,
+            false,
+            "SSLCommerz validation reference is unavailable",
+          );
+        }
+
+        // approve করার আগে SSLCommerz validation API আবার যাচাই করা হয়।
+        const validation = await validateSslcommerzTransaction(valId);
+        const bankTranId =
+          typeof validation.bank_tran_id === "string" && validation.bank_tran_id
+            ? validation.bank_tran_id
+            : lockedPayment.gatewayResponse.sslcommerzBankTranId || "";
+
+        if (!isSslcommerzValidationValid(validation, lockedPayment)) {
+          await releaseRiskActionLock(lockedPayment._id);
+          return sendResponse(
+            res,
+            409,
+            false,
+            "SSLCommerz re-validation failed for tran_id, amount, or BDT",
+          );
+        }
+
+        const paidResult = await markSslcommerzPaymentPaid(
+          lockedPayment._id,
+          valId,
+          bankTranId,
+        );
+        if (paidResult !== "updated") {
+          await releaseRiskActionLock(lockedPayment._id);
+          return sendResponse(
+            res,
+            409,
+            false,
+            "Payment could not be marked as paid",
+          );
+        }
+
+        const fulfillment = await fulfillPaidOrder(
+          lockedPayment,
+          async (orderMode) => {
+            if (bankTranId) {
+              await autoRefundSslcommerz(lockedPayment, bankTranId, orderMode);
+            }
+          },
+        );
+        if (fulfillment !== "success") {
+          return sendResponse(
+            res,
+            409,
+            false,
+            "Listing was already sold or unavailable; automatic refund was triggered instead",
+            { outcome: fulfillment },
+          );
+        }
+
+        return sendResponse(
+          res,
+          200,
+          true,
+          "Risk-flagged payment approved and order confirmed",
+          { orderId: lockedPayment.orderId },
+        );
+      }
+
+      // action === "refund"
+      const bankTranId = lockedPayment.gatewayResponse.sslcommerzBankTranId;
+      if (!bankTranId) {
+        await releaseRiskActionLock(lockedPayment._id);
+        return sendResponse(
+          res,
+          409,
+          false,
+          "SSLCommerz bank transaction reference is unavailable",
+        );
+      }
+
+      const refeId = `RF${randomBytes(10).toString("hex").toUpperCase()}`;
+      const refundResult = await refundSslcommerzPayment(
+        bankTranId,
+        lockedPayment.amount,
+        `Admin risk refund for order ${order._id.toString()}`,
+        refeId,
+      );
+      const refundStatus = String(refundResult.status || "").toLowerCase();
+      const refundRefId = refundResult.refund_ref_id || refeId;
+
+      if (refundResult.APIConnect !== "DONE") {
+        await releaseRiskActionLock(lockedPayment._id);
+        return sendResponse(
+          res,
+          502,
+          false,
+          refundResult.errorReason || "SSLCommerz refund request failed",
+        );
+      }
+
+      if (refundStatus === "success" || refundStatus === "refunded") {
+        await markOrderRefunded(lockedPayment.orderId, false);
+        await markSslcommerzPaymentRefunded(
+          lockedPayment._id,
+          refundRefId,
+          refundStatus,
+        );
+        await createNotification(
+          order.buyerId,
+          `Payment refunded for "${order.listingSnapshot.title}"`,
+          `/dashboard/user/orders/${order._id.toString()}`,
+        );
+        return sendResponse(res, 200, true, "Payment refunded", {
+          orderId: lockedPayment.orderId,
+          refundId: refundRefId,
+          refundStatus,
+        });
+      }
+
+      if (refundStatus === "processing" || refundStatus === "initiated") {
+        await saveSslcommerzRefundPending(
+          lockedPayment._id,
+          refundRefId,
+          refundStatus,
+        );
+        await releaseRiskActionLock(lockedPayment._id);
+        return sendResponse(
+          res,
+          202,
+          true,
+          "SSLCommerz refund is processing",
+          {
+            orderId: lockedPayment.orderId,
+            refundId: refundRefId,
+            refundStatus,
+          },
+        );
+      }
+
+      await releaseRiskActionLock(lockedPayment._id);
+      return sendResponse(
+        res,
+        502,
+        false,
+        refundResult.errorReason || "SSLCommerz could not process this refund",
+      );
+    } catch (error) {
+      await releaseRiskActionLock(lockedPayment._id);
+      throw error;
+    }
+  } catch {
+    console.error("Resolve risk payment failed");
+    return sendResponse(res, 502, false, "Could not resolve risk-flagged payment");
   }
 }

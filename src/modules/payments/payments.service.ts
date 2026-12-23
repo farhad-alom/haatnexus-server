@@ -233,6 +233,55 @@ export async function getPaymentByOrder(
   );
 }
 
+// manual security review (risk_level=1) অবস্থায় থাকা pending payment আনা হয়।
+export async function getRiskFlaggedPaymentByOrder(
+  orderIdText: string,
+): Promise<PaymentDocument | null> {
+  if (!ObjectId.isValid(orderIdText)) {
+    return null;
+  }
+  return paymentsCollection.findOne({
+    orderId: new ObjectId(orderIdText),
+    status: "pending",
+    "gatewayResponse.sslcommerzRiskLevel": 1,
+  });
+}
+
+// double-click ঠেকাতে risk payment-এ atomic lock নেওয়া হয়।
+export async function acquireRiskActionLock(
+  paymentId: ObjectId,
+  action: "approve" | "refund",
+): Promise<PaymentDocument | null> {
+  return paymentsCollection.findOneAndUpdate(
+    {
+      _id: paymentId,
+      status: "pending",
+      "gatewayResponse.sslcommerzRiskLevel": 1,
+      "gatewayResponse.riskActionLock": { $exists: false },
+    },
+    {
+      $set: {
+        "gatewayResponse.riskActionLock": action,
+        updatedAt: new Date(),
+      },
+    },
+    { returnDocument: "after" },
+  );
+}
+
+// transient error হলে atomic risk lock ছেড়ে দেওয়া হয়।
+export async function releaseRiskActionLock(
+  paymentId: ObjectId,
+): Promise<void> {
+  await paymentsCollection.updateOne(
+    { _id: paymentId, status: "pending" },
+    {
+      $unset: { "gatewayResponse.riskActionLock": "" },
+      $set: { updatedAt: new Date() },
+    },
+  );
+}
+
 // buyer, seller বা admin-এর জন্য paid order receipt data আনা হয়।
 export async function getPaymentReceiptData(
   orderIdText: string,
@@ -412,14 +461,14 @@ export async function markSslcommerzPaymentRiskFlag(
   );
 }
 
-// SSLCommerz refund processing অবস্থায় থাকলে paid status রেখে reference সংরক্ষণ করা হয়।
+// SSLCommerz refund processing অবস্থায় থাকলে reference সংরক্ষণ করা হয়।
 export async function saveSslcommerzRefundPending(
   paymentId: ObjectId,
   refundRefId: string,
   refundStatus: string,
 ): Promise<void> {
   await paymentsCollection.updateOne(
-    { _id: paymentId, status: "paid" },
+    { _id: paymentId, status: { $in: ["pending", "paid"] } },
     {
       $set: {
         "gatewayResponse.sslcommerzRefundRefId": refundRefId,

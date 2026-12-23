@@ -9,6 +9,7 @@ import {
   handleGetSellerPayments,
   handlePaymentCallback,
   handleRefundPayment,
+  handleResolveRiskPayment,
   handleDownloadPaymentReceipt,
   handleSslcommerzSuccess,
   handleSslcommerzFail,
@@ -41,5 +42,6 @@ router.get("/sales", verifyToken, onlySeller, handleGetSellerPayments);
 // admin সব payment দেখে এবং refund পরিচালনা করে।
 router.get("/", verifyToken, onlyAdmin, handleGetAllPayments);
 router.patch("/:orderId/refund", verifyToken, onlyAdmin, handleRefundPayment);
+router.patch("/:orderId/resolve-risk", verifyToken, onlyAdmin, handleResolveRiskPayment);
 
 export default router;
