@@ -689,7 +689,7 @@ export async function getAdminListings(
     match.isFeatured = true;
   }
 
-  return getListingPage(match, sort, page, limit, true);
+  return getListingPage(match, sort, page, limit);
 }
 
 // pending listing-কে admin active অথবা rejected করে।
